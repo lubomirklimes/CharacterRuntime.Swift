@@ -1,0 +1,261 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		64C709EFDEEB1599F39C8497 /* CharacterRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = 0AAF250A7081EE1263D9C0E1 /* CharacterRuntime */; };
+		32D6E0867C50931BB7F86B72 /* CharacterRuntimeApple in Frameworks */ = {isa = PBXBuildFile; productRef = 4039265442589417247BD5A6 /* CharacterRuntimeApple */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A8688FCA270B7D18D858AD9F /* CharacterPlayer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CharacterPlayer.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		4D3709D17957AEE9B5420E42 /* CharacterPlayer */ = {isa = PBXFileSystemSynchronizedRootGroup; path = CharacterPlayer; sourceTree = "<group>"; };
+		28F732D0D5256CD16033D054 /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; name = Shared; path = ../Shared; sourceTree = SOURCE_ROOT; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		7E9A3E7A143B35AF23AA12D8 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				64C709EFDEEB1599F39C8497 /* CharacterRuntime in Frameworks */,
+				32D6E0867C50931BB7F86B72 /* CharacterRuntimeApple in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A11AE2021A0EEF1B1129E45A = {
+			isa = PBXGroup;
+			children = (
+				4D3709D17957AEE9B5420E42 /* CharacterPlayer */,
+				28F732D0D5256CD16033D054 /* Shared */,
+				AE624C17DE4752C52F444DC8 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		AE624C17DE4752C52F444DC8 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A8688FCA270B7D18D858AD9F /* CharacterPlayer.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		E1B37CB2F1D11980B2CECF9C /* CharacterPlayer */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3EB84999B261FCFE6FB56697 /* Build configuration list for PBXNativeTarget "CharacterPlayer" */;
+			buildPhases = (
+				73DA9E2C63C0B0A59B063DBC /* Sources */,
+				7E9A3E7A143B35AF23AA12D8 /* Frameworks */,
+				9EF9B5F88D4D4864FB3D0778 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				4D3709D17957AEE9B5420E42 /* CharacterPlayer */,
+				28F732D0D5256CD16033D054 /* Shared */,
+			);
+			name = CharacterPlayer;
+			packageProductDependencies = (
+				0AAF250A7081EE1263D9C0E1 /* CharacterRuntime */,
+				4039265442589417247BD5A6 /* CharacterRuntimeApple */,
+			);
+			productName = CharacterPlayer;
+			productReference = A8688FCA270B7D18D858AD9F /* CharacterPlayer.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		609CABB577A71FFCFA791104 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+			};
+			buildConfigurationList = 4A12D6D74327069E59B57032 /* Build configuration list for PBXProject */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A11AE2021A0EEF1B1129E45A;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				5AB4770CA9575280E3227824 /* XCLocalSwiftPackageReference "../.." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = AE624C17DE4752C52F444DC8 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				E1B37CB2F1D11980B2CECF9C /* CharacterPlayer */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		9EF9B5F88D4D4864FB3D0778 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		73DA9E2C63C0B0A59B063DBC /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A43D769B477B6A4AF1107912 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				SDKROOT = iphoneos;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				GCC_OPTIMIZATION_LEVEL = 0;
+			};
+			name = Debug;
+		};
+		2FCAECBD5F9EF021C6D7ACF4 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				SDKROOT = iphoneos;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		D381566EF7897EA4F1E4EC31 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 0.1.0;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = CharacterPlayer;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright (c) 2026 Lubomir Klimes. MIT License.";
+				PRODUCT_BUNDLE_IDENTIFIER = com.lubomirklimes.CharacterPlayer.iOS;
+				PRODUCT_NAME = CharacterPlayer;
+				SWIFT_VERSION = 5.0;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportsDocumentBrowser = NO;
+				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = NO;
+				CODE_SIGN_STYLE = Automatic;
+			};
+			name = Debug;
+		};
+		271506AB21FA0CF5FC983DF6 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 0.1.0;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = CharacterPlayer;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright (c) 2026 Lubomir Klimes. MIT License.";
+				PRODUCT_BUNDLE_IDENTIFIER = com.lubomirklimes.CharacterPlayer.iOS;
+				PRODUCT_NAME = CharacterPlayer;
+				SWIFT_VERSION = 5.0;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportsDocumentBrowser = NO;
+				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = NO;
+				CODE_SIGN_STYLE = Automatic;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		4A12D6D74327069E59B57032 /* Build configuration list for PBXProject */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A43D769B477B6A4AF1107912 /* Debug */,
+				2FCAECBD5F9EF021C6D7ACF4 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		3EB84999B261FCFE6FB56697 /* Build configuration list for PBXNativeTarget "CharacterPlayer" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D381566EF7897EA4F1E4EC31 /* Debug */,
+				271506AB21FA0CF5FC983DF6 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		5AB4770CA9575280E3227824 /* XCLocalSwiftPackageReference "../.." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		0AAF250A7081EE1263D9C0E1 /* CharacterRuntime */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = CharacterRuntime;
+		};
+		4039265442589417247BD5A6 /* CharacterRuntimeApple */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = CharacterRuntimeApple;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 609CABB577A71FFCFA791104 /* Project object */;
+}

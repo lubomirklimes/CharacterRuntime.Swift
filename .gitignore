@@ -1,0 +1,10 @@
+.DS_Store
+.build/
+.swiftpm/
+xcuserdata/
+DerivedData/
+Package.resolved
+build/
+artifacts/
+*.zip
+SHA256SUMS.txt

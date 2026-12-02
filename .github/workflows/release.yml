@@ -1,0 +1,135 @@
+name: GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  validate:
+    name: Validate tagged release
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+      prerelease: ${{ steps.metadata.outputs.prerelease }}
+      commit: ${{ steps.metadata.outputs.commit }}
+    steps:
+      # The tag is the only version source: v<major>.<minor>.<patch>[-<prerelease>], for example v0.1.0-preview.1 or v1.0.0.
+      # Swift Package Manager resolves such tags (with the v prefix) as semantic versions.
+      - name: Validate tag
+        id: metadata
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: |
+          $pattern = '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          if ($env:REF_TYPE -ne 'tag' -or $env:RELEASE_TAG -cnotmatch $pattern) {
+            throw "'$env:RELEASE_TAG' is not a release tag (expected v<major>.<minor>.<patch>[-<prerelease>])."
+          }
+          $version = $env:RELEASE_TAG.Substring(1)
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "prerelease=$(($version.Contains('-')).ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "commit=$env:RELEASE_COMMIT" >> $env:GITHUB_OUTPUT
+          "Release $version from $env:RELEASE_COMMIT" >> $env:GITHUB_STEP_SUMMARY
+
+  build:
+    name: Build, test and package the macOS player
+    needs: validate
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+      - run: swift build -c release
+      - run: swift test
+      - name: Conformance (all scenarios and the published digest)
+        run: |
+          swift run -c release characterruntime-conformance --suite conformance --result conformance-result.json
+          $digest = (Get-Content conformance-result.json -Raw | ConvertFrom-Json).suiteSha256
+          $expected = (Get-Content conformance/manifest.json -Raw | ConvertFrom-Json).suiteSha256
+          if ($digest -ne $expected) { throw "Suite digest $digest differs from the manifest's $expected." }
+      - name: iOS device SDK compilation (no signing)
+        run: |
+          xcodebuild -project samples/CharacterPlayer.iOS/CharacterPlayer.iOS.xcodeproj -scheme CharacterPlayer -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+          if ($LASTEXITCODE -ne 0) { throw 'The iOS player did not compile.' }
+      # A universal (arm64 + x86_64) application, ad-hoc signed: there are no Developer ID credentials, so it is not notarized.
+      - name: Build CharacterPlayer.macOS
+        run: |
+          xcodebuild -project samples/CharacterPlayer.macOS/CharacterPlayer.macOS.xcodeproj -scheme CharacterPlayer -configuration Release `
+            -destination 'generic/platform=macOS' -derivedDataPath build/player ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO MARKETING_VERSION=$env:RELEASE_VERSION build
+          if ($LASTEXITCODE -ne 0) { throw 'The macOS player did not build.' }
+          $app = 'build/player/Build/Products/Release/CharacterPlayer.app'
+          $archs = lipo -archs "$app/Contents/MacOS/CharacterPlayer"
+          if ($archs -notmatch 'arm64' -or $archs -notmatch 'x86_64') { throw "Unexpected architectures: $archs" }
+          codesign --verify --deep --strict $app
+          if ($LASTEXITCODE -ne 0) { throw 'The application signature does not verify.' }
+          New-Item -ItemType Directory -Force artifacts/stage, artifacts/release | Out-Null
+          ditto $app artifacts/stage/CharacterPlayer.app
+          Copy-Item LICENSE artifacts/stage/LICENSE.txt
+          Push-Location artifacts/stage
+          ditto -c -k --sequesterRsrc . "../release/CharacterPlayer.macOS-$env:RELEASE_VERSION-macos-universal.zip"
+          Pop-Location
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-assets
+          path: artifacts/release/*
+          if-no-files-found: error
+
+  release:
+    name: Publish complete GitHub Release
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-assets
+          path: artifacts/release
+      - name: Generate SHA-256 checksums
+        working-directory: artifacts/release
+        run: |
+          $sums = Get-ChildItem -File | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)" }
+          Set-Content SHA256SUMS.txt $sums
+      # Only this step accesses GitHub release APIs. A new release stays a draft until every asset is uploaded and verified.
+      - name: Create draft, upload and verify all assets, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          RELEASE_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "v$env:RELEASE_VERSION"
+          $assets = Get-ChildItem artifacts/release -File
+          gh release view $tag --json isDraft *> $null
+          if ($LASTEXITCODE -ne 0) {
+            $flags = @('--draft', '--verify-tag', '--generate-notes', '--title', "CharacterRuntime.Swift $env:RELEASE_VERSION")
+            if ($env:RELEASE_PRERELEASE -eq 'true') { $flags += '--prerelease' }
+            gh release create $tag @flags
+            if ($LASTEXITCODE -ne 0) { throw 'Creating the draft release failed.' }
+          }
+          gh release upload $tag @($assets.FullName) --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Uploading the release assets failed.' }
+          $uploaded = gh release view $tag --json assets --jq '.assets[].name'
+          $missing = $assets.Name | Where-Object { $_ -notin $uploaded }
+          if ($missing) { throw "Missing release assets: $($missing -join ', ')" }
+          gh release edit $tag --draft=false --prerelease=$env:RELEASE_PRERELEASE
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing the release failed.' }

@@ -1,0 +1,59 @@
+name: CI
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package, tests and conformance
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Debug build
+        run: swift build
+      - name: Release build
+        run: swift build -c release
+      # Deterministic tests. Speech synthesis and audio output are machine capabilities: their tests report, but do not require, them.
+      - name: Swift Testing suite
+        run: swift test
+      - name: Conformance suite
+        run: swift run -c release characterruntime-conformance --suite conformance --result conformance-result.json
+      - name: Verify the canonical digest
+        run: |
+          digest=$(python3 -c "import json;print(json.load(open('conformance-result.json'))['suiteSha256'])")
+          expected=$(python3 -c "import json;print(json.load(open('conformance/manifest.json'))['suiteSha256'])")
+          echo "suite digest:    $digest"
+          echo "manifest digest: $expected"
+          test "$digest" = "$expected"
+          test "$digest" = "a4a3d5af393b5b75080afd2358dee28be5d812adb16122c7ada3376acd0e7510"
+
+  apple:
+    name: iOS SDK and reference players
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: iOS device SDK build (no signing)
+        run: xcodebuild -scheme CharacterRuntime-Package -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+      - name: iOS Simulator tests
+        run: |
+          id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
+          xcodebuild -scheme CharacterRuntime-Package -destination "id=$id" test
+      - name: CharacterPlayer.macOS
+        run: xcodebuild -project samples/CharacterPlayer.macOS/CharacterPlayer.macOS.xcodeproj -scheme CharacterPlayer -configuration Release -destination 'generic/platform=macOS' build
+      - name: CharacterPlayer.iOS (simulator)
+        run: xcodebuild -project samples/CharacterPlayer.iOS/CharacterPlayer.iOS.xcodeproj -scheme CharacterPlayer -configuration Debug -destination 'generic/platform=iOS Simulator' build
+      - name: CharacterPlayer.iOS (device SDK, no signing)
+        run: xcodebuild -project samples/CharacterPlayer.iOS/CharacterPlayer.iOS.xcodeproj -scheme CharacterPlayer -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
