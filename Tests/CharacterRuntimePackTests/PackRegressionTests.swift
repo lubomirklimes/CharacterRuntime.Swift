@@ -92,13 +92,18 @@ private func languagePack(scripts: Int, scriptLanguages: [String?], resourceIds:
         #expect(throws: PackInputError.self) { try CharacterPack.open(contentsOf: URL(fileURLWithPath: path)) }
     }
 
-    /// With `closeOnDispose`, the handle is closed even when the limits are invalid.
+    /// With `closeOnDispose`, the handle is closed even when the limits are invalid. The closure is observed through the pipe's write end,
+    /// which this test keeps open: once the only read end is closed, a write fails with EPIPE. (Probing the read end's descriptor number
+    /// is unreliable: tests running in parallel may already have reused it for a file of their own.)
     @Test func invalidLimitsCloseAnOwnedHandle() throws {
         let pipe = Pipe()
-        let fd = pipe.fileHandleForReading.fileDescriptor
+        let writer = pipe.fileHandleForWriting.fileDescriptor
+        #expect(fcntl(writer, F_SETNOSIGPIPE, 1) == 0)
         var limits = PackLimits.default
         limits.maxEntries = 0
         #expect(throws: (any Error).self) { try CharacterPack.open(pipe.fileHandleForReading, options: PackOptions(limits: limits), closeOnDispose: true) }
-        #expect(fcntl(fd, F_GETFD) == -1)
+        var byte: UInt8 = 0
+        let written = write(writer, &byte, 1), error = errno
+        #expect(written == -1 && error == EPIPE, "the read end is still open: write returned \(written), errno \(error)")
     }
 }
