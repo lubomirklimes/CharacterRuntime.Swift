@@ -249,10 +249,12 @@ public final class AVAudioSink: EncodedAudioSink, @unchecked Sendable {
                 connect(file.processingFormat)
                 do { try output.startIfNeeded() } catch { throw EncodedFailure(message: "the audio output failed: \(error)") }
                 setEncoded(file, problem)
-                // Counted when the data was played back by the node (not merely read ahead into the render pipeline). Audio that finished
-                // is no longer playing: a later output loss is not a problem of this speech.
+                // Counted when the node rendered the last frame (not merely read it ahead). `.dataPlayedBack` is not used: it waits for
+                // the output device's presentation clock and never arrives on an output without one (a device that does not render in
+                // real time, manual rendering), which left finished audio "playing" until the logical end. Audio that finished is no
+                // longer playing: a later output loss is not a problem of this speech.
                 player.scheduleSegment(file, startingFrame: skip, frameCount: AVAudioFrameCount(clamping: file.length - skip), at: nil,
-                                       completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                                       completionCallbackType: .dataRendered) { [weak self] _ in
                     guard let self else { return }
                     self.counter.lock()
                     if self.generation == g { self.completed += 1; self.encodedFile = nil; self.encodedProblem = nil }

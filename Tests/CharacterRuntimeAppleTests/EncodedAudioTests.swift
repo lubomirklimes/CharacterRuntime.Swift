@@ -86,6 +86,58 @@ final class ProblemLog: @unchecked Sendable {
     var messages: [String] { lock.lock(); defer { lock.unlock() }; return items.map(\.0) }
 }
 
+/// An `AudioEngineOutput` in offline manual rendering mode: no output device and no real-time clock; the engine renders only the frames
+/// a test pulls, so what the actual player node rendered (and when its completion arrives) is deterministic.
+final class OfflineOutput {
+    static let rate = 44100.0
+    let output = AudioEngineOutput()
+    private let buffer: AVAudioPCMBuffer
+    /// Frames rendered so far, and the first channel of every rendered frame.
+    private(set) var rendered = 0
+    private(set) var samples: [Float] = []
+    init() throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: Self.rate, channels: 2))
+        try output.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
+        buffer = try #require(AVAudioPCMBuffer(pcmFormat: output.engine.manualRenderingFormat, frameCapacity: 1024))
+    }
+    /// Renders `frames` more frames (the engine must have been started by a sink).
+    func render(_ frames: Int) throws {
+        var left = frames
+        while left > 0 {
+            let n = min(left, 1024)
+            output.gate.lock()
+            let status = Result { try output.engine.renderOffline(AVAudioFrameCount(n), to: buffer) }
+            output.gate.unlock()
+            let s = try status.get()
+            try #require(s == .success, "offline rendering status \(s.rawValue) after \(rendered) frames")
+            let data = try #require(buffer.floatChannelData)
+            samples += UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength))
+            rendered += Int(buffer.frameLength); left -= n
+        }
+    }
+    /// Rendered frames whose first channel is not silent, and the range they span.
+    var audible: (count: Int, first: Int?, last: Int?) {
+        let indices = samples.indices.filter { abs(samples[$0]) > 1e-4 }
+        return (indices.count, indices.first, indices.last)
+    }
+    /// Waits for the player node's completion handler, which AVFoundation delivers on its own thread once the data is rendered (no
+    /// real-time playback is involved: the limit only bounds a missing callback).
+    static func completion(_ sink: AVAudioSink, _ count: Int = 1) -> Bool {
+        let deadline = Date().addingTimeInterval(5)
+        while sink.completedClips < count && Date() < deadline { Thread.sleep(forTimeInterval: 0.001) }
+        return sink.completedClips >= count
+    }
+    func close() { output.close() }
+}
+
+/// The peak absolute sample and the zero-crossing frequency of `s` at `rate`.
+func analyze(_ s: ArraySlice<Float>, rate: Double) -> (peak: Float, hz: Double) {
+    guard s.count > 1 else { return (0, 0) }
+    var crossings = 0
+    for i in s.indices.dropFirst() where (s[i - 1] < 0) != (s[i] < 0) { crossings += 1 }
+    return (s.map { abs($0) }.max() ?? 0, Double(crossings) / 2 / (Double(s.count) / rate))
+}
+
 @Suite struct EncodedDecodingTests {
     @Test func aSyntheticToneMp3DecodesToANonSilentToneOfTheExpectedLength() throws {
         let audio = try EncodedAudio(data: SyntheticMp3.tone(frames: 40), mediaType: EncodedAudio.mpeg, durationMs: 1000)
@@ -148,23 +200,86 @@ final class ProblemLog: @unchecked Sendable {
         try EncodedAudio(data: SyntheticMp3.tone(frames: frames), mediaType: EncodedAudio.mpeg, durationMs: declared)
     }
 
-    @Test func theEngineRendersTheWholeDecodedSegment() async throws {
+    /// The decoded ≈ 313 ms segment (12 frames, 13,824 samples at 44.1 kHz) as rendered by the actual player node of the adapter.
+    static let segmentFrames = 12 * SyntheticMp3.samplesPerFrame
+    @Test func theEngineRendersTheWholeDecodedSegment() throws {
+        let offline = try OfflineOutput(), log = ProblemLog()
+        let sink = AVAudioSink(output: offline.output)
+        defer { sink.close(); offline.close() }
+        sink.playEncoded(try Self.tone(12, declared: 300), offsetMs: 0, problem: log.report)
+        #expect(log.messages.isEmpty, "problems: \(log.messages)")
+        try #require(sink.status.hasPrefix("Playing encoded"), "status: \(sink.status)")
+        #expect(sink.isPlayingNow)
+        // Short of the end of the segment: still playing.
+        try offline.render(Self.segmentFrames - 1024)
+        #expect(sink.completedClips == 0, "completed after \(offline.rendered) of \(Self.segmentFrames) frames")
+        try offline.render(1024 + 4096)
+        #expect(OfflineOutput.completion(sink), "no completion after rendering \(offline.rendered) frames; status: \(sink.status)")
+        #expect(sink.completedClips == 1)
+        // Every decoded frame was rendered once, as the tone, and nothing after the segment.
+        let audible = offline.audible
+        let last = try #require(audible.last, "nothing audible in \(offline.rendered) rendered frames")
+        #expect(last >= Self.segmentFrames - SyntheticMp3.samplesPerFrame && last < Self.segmentFrames,
+                "last audible frame \(last) of a \(Self.segmentFrames)-frame segment")
+        #expect(audible.count > Self.segmentFrames - 2 * SyntheticMp3.samplesPerFrame && audible.count <= Self.segmentFrames,
+                "\(audible.count) audible frames of \(Self.segmentFrames)")
+        let steady = offline.samples[4410..<Self.segmentFrames - 1152]
+        let (peak, hz) = analyze(steady, rate: OfflineOutput.rate), toneHz = 10.5 * 44100 / 1152
+        #expect(peak > 0.01, "peak \(peak)")
+        #expect(abs(hz - toneHz) < toneHz * 0.1, "zero-crossing frequency \(hz) Hz, tone \(toneHz) Hz")
+    }
+    @Test func aReplacedSegmentNeverCompletesLate() throws {
+        let offline = try OfflineOutput(), log = ProblemLog()
+        let sink = AVAudioSink(output: offline.output)
+        defer { sink.close(); offline.close() }
+        sink.playEncoded(try Self.tone(40, declared: 1000), offsetMs: 0, problem: log.report)
+        try offline.render(4096)
+        sink.playEncoded(try Self.tone(12, declared: 300), offsetMs: 0, problem: log.report) // the first segment is stopped, unfinished
+        try offline.render(Self.segmentFrames + 4096)
+        #expect(OfflineOutput.completion(sink), "status: \(sink.status)")
+        Thread.sleep(forTimeInterval: 0.05) // a stale completion of the first segment would arrive by now
+        #expect(sink.completedClips == 1 && log.messages.isEmpty, "\(sink.completedClips) completions; problems: \(log.messages)")
+    }
+    /// Real-time playback on the machine's output device, when there is one that plays in real time. Whether the device's render clock
+    /// runs is detected explicitly (a host without audio hardware, or a virtual device that does not render, has none); the rendering
+    /// itself is verified deterministically above. CHARACTERRUNTIME_REQUIRE_AUDIO=1 makes a missing device a failure.
+    @Test func aRealTimeOutputDevicePlaysTheSegmentInRealTime() async throws {
         let sink = AVAudioSink(), log = ProblemLog()
+        defer { sink.close() }
         sink.playEncoded(try Self.tone(12, declared: 300), offsetMs: 0, problem: log.report) // ≈ 313 ms decoded
         guard sink.status.hasPrefix("Playing encoded") else {
-            // No output device (CI): the problem is reported instead of claiming playback.
-            #expect(log.messages.count == 1 && log.messages[0].contains("audio output failed"), "\(sink.status)")
+            // No output device: the problem is reported instead of claiming playback.
+            #expect(log.messages.count == 1, "problems: \(log.messages); status: \(sink.status)")
+            #expect(log.messages.first?.contains("audio output failed") == true, "problems: \(log.messages)")
             if Self.deviceRequired { Issue.record("No audio output: \(sink.status)") }
-            sink.close(); return
+            return
         }
-        #expect(log.messages.isEmpty && sink.isPlayingNow)
-        let started = Date(), deadline = started.addingTimeInterval(3)
-        while sink.completedClips == 0 && Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
-        let elapsed = Date().timeIntervalSince(started)
-        // The player node played back every frame of the ≈ 313 ms segment, in real time (rendered by the engine's output).
-        #expect(sink.completedClips == 1)
-        #expect(elapsed > 0.25 && elapsed < 2.5, "played back after \(elapsed) s")
-        sink.close()
+        #expect(log.messages.isEmpty, "problems: \(log.messages)")
+        let node = sink.engineOutput.engine.outputNode
+        let rate = node.outputFormat(forBus: 0).sampleRate
+        func deviceSeconds() -> Double? {
+            guard let t = node.lastRenderTime, t.isSampleTimeValid, rate > 0 else { return nil }
+            return Double(t.sampleTime) / rate
+        }
+        // Wait until the device clock covered the segment and a margin, or the wall-clock limit for a device that does not render.
+        let wallStart = Date(), wallLimit = wallStart.addingTimeInterval(5)
+        var deviceStart: Double?
+        while Date() < wallLimit {
+            if deviceStart == nil { deviceStart = deviceSeconds() }
+            if sink.completedClips > 0, let s = deviceStart, let now = deviceSeconds(), now - s > 0.25 { break }
+            if let s = deviceStart, let now = deviceSeconds(), now - s > 1.5 { break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        let wall = Date().timeIntervalSince(wallStart)
+        guard let s = deviceStart, let now = deviceSeconds(), now - s > 1.5 || sink.completedClips > 0 else {
+            let state = "device clock \(deviceStart.map { "\($0)" } ?? "none") → \(deviceSeconds().map { "\($0)" } ?? "none") s at \(rate) Hz after \(wall) s"
+            if Self.deviceRequired { Issue.record("The output device does not render in real time: \(state)") }
+            return // no real-time output on this machine: nothing to measure
+        }
+        let state = "device time \(now - s) s, wall \(wall) s, \(sink.completedClips) completions, status: \(sink.status), problems: \(log.messages)"
+        #expect(sink.completedClips == 1, "\(state)")
+        #expect(now - s > 0.25, "completed before the segment could be played in real time: \(state)")
+        #expect(log.messages.isEmpty, "\(state)")
     }
     @Test func aClosedOutputIsAnOutputFailure() throws {
         let output = AudioEngineOutput()
@@ -190,8 +305,10 @@ final class ProblemLog: @unchecked Sendable {
         let clock = ManualClock()
         let host: AgentHost
         let agent: CharacterAgent
-        let sink = AVAudioSink()
-        init() throws {
+        let sink: AVAudioSink
+        /// An agent on the machine's output (`AVAudioSink()`), or on `output` (an offline output for deterministic rendering).
+        init(output: AudioEngineOutput? = nil) throws {
+            sink = output.map { AVAudioSink(output: $0) } ?? AVAudioSink()
             host = AgentHost(clock: clock)
             var o = AgentOptions(); o.initialVisibility = .visible; o.idle = IdleOptions(enabled: false)
             let s = sink; o.speechAudio = { s }
@@ -202,6 +319,14 @@ final class ProblemLog: @unchecked Sendable {
         func step(to t: Double) -> [AgentEvent] { clock.set(t); return host.advance() }
         static func errors(_ events: [AgentEvent]) -> [Double] {
             events.compactMap { if case .runtimeError("speech-audio", _) = $0.kind { return $0.timeMs }; return nil }
+        }
+        /// The speech-audio errors, with their times and messages, and the adapter's state (failure diagnostics).
+        func describe(_ events: [AgentEvent]) -> String {
+            let errors = events.compactMap { e -> String? in
+                if case .runtimeError("speech-audio", let message) = e.kind { return "at \(e.timeMs) ms: \(message)" }; return nil
+            }
+            return "speech-audio errors \(errors); logical time \(clock.nowMs) ms; sink: \(sink.status); \(sink.completedClips) completed; " +
+                "playing \(sink.isPlayingNow); configuration changes \(sink.engineOutput.configurationChanges)"
         }
         static func speechEnd(_ events: [AgentEvent]) -> Double? {
             events.first { if case .speechEnded = $0.kind { return true }; return false }?.timeMs
@@ -295,19 +420,35 @@ final class ProblemLog: @unchecked Sendable {
         #expect(Rig.errors(events) == [250] && Rig.speechEnd(events) == 1000)
         rig.host.dispose()
     }
-    @Test func anOutputChangeAfterTheDecodedAudioFinishedIsNoProblem() async throws {
-        let rig = try Rig()
+    @Test func anOutputChangeAfterTheDecodedAudioFinishedIsNoProblem() throws {
+        let offline = try OfflineOutput()
+        let rig = try Rig(output: offline.output)
+        defer { rig.host.dispose(); offline.close() }
         try rig.agent.speak("Hello there", audio: try Self.tone(12, declared: 3000)) // ≈ 313 ms decoded, 3,000 ms declared
         var events = rig.host.advance()
-        guard rig.engineAvailable else { rig.host.dispose(); return }
-        let deadline = Date().addingTimeInterval(3)
-        while rig.sink.completedClips == 0 && Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
-        #expect(rig.sink.completedClips == 1)
+        try #require(rig.engineAvailable, "\(rig.describe(events))")
+        try offline.render(Self.segmentFrames + 4096) // the whole decoded segment was rendered
+        #expect(OfflineOutput.completion(rig.sink), "after \(offline.rendered) rendered frames: \(rig.describe(events))")
         events += rig.step(to: 1000)
         NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: rig.sink.engineOutput.engine)
         events += rig.step(to: 3100)
-        #expect(Rig.errors(events).isEmpty && Rig.speechEnd(events) == 3000)
-        rig.host.dispose()
+        #expect(Rig.errors(events).isEmpty, "\(rig.describe(events)); decoded \(Self.segmentFrames) frames, rendered \(offline.rendered)")
+        #expect(Rig.speechEnd(events) == 3000, "\(rig.describe(events))")
+    }
+    @Test func anOutputChangeWhileTheDecodedAudioIsStillPlayingIsOneErrorAtTheProcessedTime() throws {
+        let offline = try OfflineOutput()
+        let rig = try Rig(output: offline.output)
+        defer { rig.host.dispose(); offline.close() }
+        try rig.agent.speak("Hello there", audio: try Self.tone(12, declared: 3000))
+        var events = rig.host.advance()
+        try #require(rig.engineAvailable, "\(rig.describe(events))")
+        try offline.render(Self.segmentFrames / 2) // half of the decoded segment
+        events += rig.step(to: 150)
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: rig.sink.engineOutput.engine)
+        #expect(rig.sink.completedClips == 0)
+        events += rig.step(to: 3100)
+        #expect(Rig.errors(events) == [150], "\(rig.describe(events))")
+        #expect(Rig.speechEnd(events) == 3000, "\(rig.describe(events))")
     }
     @Test func aDeviceLossReportedByTheHostBeforeStoppingIsOneError() throws {
         let rig = try Rig()
