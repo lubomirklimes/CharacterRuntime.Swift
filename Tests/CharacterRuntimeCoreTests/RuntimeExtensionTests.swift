@@ -517,7 +517,9 @@ final class ImmediateProvider: SpeechProvider {
     @Test func recordedWholeMillisecondCuesAfterAFractionalStartAreNotLost() throws {
         // Started at 1,000.7 ms: (1000.7 + 1999) − 1000.7 < 1999 in binary64.
         let mouth = [VisemeCue(timeMs: 0, shape: .wide2), VisemeCue(timeMs: 1999, shape: .medium), VisemeCue(timeMs: 2500, shape: nil)]
-        #expect((1000.7 + 1999) - 1000.7 < 1999)
+        let start: Double = 1000.7, cue: Double = 1999
+        let elapsed = (start + cue) - start
+        #expect(elapsed < cue)
         let speak: (CharacterAgent) throws -> AgentRequest = { try $0.speak(SpeechContent(text: "Hello world", audio: nil, durationMs: 3000, mouth: mouth)) }
         let byDue = try runMouth(start: 1000.7, due: true, speak), byMs = try runMouth(start: 1000.7, due: false, speak)
         #expect(same(byDue.events, [(1000.7, .wide2), (1000.7 + 1999, .medium), (1000.7 + 2500, nil)]))

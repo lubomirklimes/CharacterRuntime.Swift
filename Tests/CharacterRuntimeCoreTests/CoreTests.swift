@@ -246,7 +246,10 @@ func kinds(_ events: [AgentEvent]) -> [String] {
             while early.nowMs < end { early.advance(10); all += other.advance() }
             return all
         }
-        run(500); paused.pause(); run(2000); paused.resume()
+        _ = run(500)
+        paused.pause()
+        _ = run(2000)
+        paused.resume()
         #expect(idleStarts(run(4000)).first == 7000)
     }
     @Test func movementInterpolatesAndEndsAtTheTarget() throws {
