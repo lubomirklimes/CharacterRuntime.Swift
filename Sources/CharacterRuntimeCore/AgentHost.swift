@@ -51,6 +51,14 @@ public final class AgentHost: @unchecked Sendable {
         gate.lock(); if disposed { gate.unlock(); return [] }; let current = list; gate.unlock()
         return current.flatMap { $0.advance(to: now) }
     }
+    /// The earliest `CharacterAgent.nextDueTime()` of this host's agents, or nil when none has scheduled work (extension R2, Runtime.md
+    /// §4.7). A host that sleeps until this time (or until a call or an asynchronous completion) misses no work. Read-only.
+    public func nextDueTime() -> Double? {
+        gate.lock(); if disposed { gate.unlock(); return nil }; let current = list; gate.unlock()
+        var due: Double?
+        for agent in current { if let t = agent.nextDueTime(), due == nil || t < due! { due = t } }
+        return due
+    }
     /// Advances a manual clock in steps until `done` holds or `maxMs` passed (deterministic hosts).
     public func run(until done: () -> Bool, stepMs: Double = 10, maxMs: Double = 600_000) {
         guard let manual = clock as? ManualClock else { preconditionFailure("run(until:) needs a ManualClock.") }

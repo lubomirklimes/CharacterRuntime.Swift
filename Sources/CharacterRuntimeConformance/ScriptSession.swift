@@ -12,6 +12,8 @@ final class ScriptSession {
     let character: (String) throws -> [UInt8]
     let clock = ManualClock()
     var slots: [Slot] = []
+    /// Agents with a later creation time (`at`, Conformance.md §6.1), in creation order.
+    var pending: [(at: Int64, input: CValue)] = []
     var events: [CValue] = [], frames: [CValue] = [], audio: [CValue] = [], calls: [CValue] = []
     var runnerError: ConformanceError?
 
@@ -40,9 +42,16 @@ final class ScriptSession {
     func run() throws -> CValue {
         let host = AgentHost(clock: clock)
         defer { host.dispose() }
-        for a in try In.list(.object(input), "agents") { slots.append(try load(host, a)) }
+        var previous: Int64 = 0, first = true
+        for a in try In.list(.object(input), "agents") {
+            let at = In.int(a, "at", 0)
+            if at < previous || (first && at != 0) { throw ConformanceError("fixture", "Agent creation times start at 0 and do not decrease.") }
+            if at == 0 { slots.append(try load(host, a)) } else { pending.append((at, a)) }
+            previous = at; first = false
+        }
         let steps = try In.list(.object(input), "steps")
         for (i, step) in steps.enumerated() { try self.step(host, i, step); try check() }
+        if !pending.isEmpty { throw ConformanceError("fixture", "The script never reaches an agent's creation time.") }
         var images = [String: CValue]()
         for slot in slots where !slot.images.isEmpty { images[slot.id] = .object(slot.images) }
         var requests = [CValue]()
@@ -82,6 +91,15 @@ final class ScriptSession {
         if let balloon = In.flagOrNil(a, "balloon") { slot.agent.balloonEnabled = balloon }
         return slot
     }
+    /// Moves the clock to `target`; an agent whose creation time is passed is created at exactly that time on the way (no host advance
+    /// there).
+    func moveClock(_ host: AgentHost, _ target: Double) throws {
+        while let next = pending.first, Double(next.at) <= target {
+            clock.set(max(clock.nowMs, Double(next.at))); pending.removeFirst()
+            slots.append(try load(host, next.input))
+        }
+        clock.set(target)
+    }
     func slotOf(_ step: CValue) throws -> Slot {
         let id = In.textOrNil(step, "agent") ?? slots[0].id
         guard let s = slots.first(where: { $0.id == id }) else { throw ConformanceError("fixture", "Unknown agent: " + id) }
@@ -102,19 +120,26 @@ final class ScriptSession {
     func step(_ host: AgentHost, _ index: Int, _ step: CValue) throws {
         let op = try In.text(step, "op")
         switch op {
-        case "advance": clock.advance(Double(try In.int(step, "ms"))); try tick(host); return
+        case "advance": try moveClock(host, clock.nowMs + Double(try In.int(step, "ms"))); try tick(host); return
         case "run":
             var remaining = try In.int(step, "ms"); let size = In.int(step, "step", 10)
             if size < 1 { throw ConformanceError("fixture", "A run step is at least 1 ms.") }
-            while remaining > 0 { let d = min(size, remaining); clock.advance(Double(d)); remaining -= d; try tick(host) }
+            while remaining > 0 { let d = min(size, remaining); try moveClock(host, clock.nowMs + Double(d)); remaining -= d; try tick(host) }
             return
         case "runUntilIdle":
             let size = In.int(step, "step", 10); let end = clock.nowMs + Double(In.int(step, "maxMs", 30_000))
             try tick(host)
             while clock.nowMs < end && slots.contains(where: { !$0.unloaded && ($0.agent.activeRequest != nil || !$0.agent.queuedRequests.isEmpty) }) {
-                clock.advance(Double(size)); try tick(host)
+                try moveClock(host, clock.nowMs + Double(size)); try tick(host)
             }
             return
+        case "nextDue":
+            // R2 (Runtime.md §4.7): the host's earliest due time, or one agent's.
+            let due: Double?
+            if step["agent"] != nil { let s = try slotOf(step); due = s.unloaded ? nil : s.agent.nextDueTime() } else { due = host.nextDueTime() }
+            calls.append(.object(["step": .int(Int64(index)), "op": .string(op), "result": try due.map { .int(try Canonical.milli($0)) } ?? .null]))
+            return
+        case "runDue": try runDue(host, index, try In.int(step, "ms")); return
         default: break
         }
         let slot = try slotOf(step); let agent = slot.agent!
@@ -132,6 +157,9 @@ final class ScriptSession {
                 guard let provider = slot.speech else { throw ConformanceError("fixture", "The agent has no speech provider.") }
                 try provider.completeDeferred()
             case "wait": track(slot, try agent.wait(for: try requestOf(step, "target", slot)))
+            case "timedWait":
+                let ms = try In.int(step, "ms")
+                track(slot, try agent.wait(milliseconds: ms < Int64(Int32.min) || ms > Int64(Int32.max) ? -1 : Int(ms), interrupt: In.flag(step, "interrupt")))
             case "cancel": calls.append(.object(["step": .int(Int64(index)), "op": .string(op), "result": .bool(try requestOf(step, "request", slot).cancel())]))
             case "stopAll": calls.append(.object(["step": .int(Int64(index)), "op": .string(op), "result": .int(Int64(agent.stopAll(try kinds(step))))]))
             case "reset": agent.reset()
@@ -164,10 +192,45 @@ final class ScriptSession {
         return kinds
     }
     func track(_ slot: Slot, _ request: AgentRequest) { slot.requests[request.id] = request }
+    /// The `runDue` step (R2): advances the host only at the times `AgentHost.nextDueTime()` names until `ms` passed, then at the end. A
+    /// due time equal to the processed time (asynchronously due work) is advanced at once; naming the same time again after that is a
+    /// runner error (the query would never progress).
+    func runDue(_ host: AgentHost, _ index: Int, _ ms: Int64) throws {
+        if ms < 0 { throw ConformanceError("fixture", "A runDue step is at least 0 ms.") }
+        let end = clock.nowMs + Double(ms); var times = [CValue](); var again = false
+        while true {
+            let now = clock.nowMs
+            let due = host.nextDueTime()
+            if let due, due < now { throw ConformanceError("runtime", "NextDueTime is before the processed time.") }
+            let target = min(due ?? .infinity, end)
+            if target <= now {
+                if due != now { break } // at the end
+                if again { throw ConformanceError("runtime", "NextDueTime names the processed time again after advancing to it.") }
+                again = true
+            } else { again = false }
+            try moveClock(host, target); times.append(.int(try Canonical.milli(target))); try tick(host)
+            if target >= end && host.nextDueTime() != target { break }
+        }
+        calls.append(.object(["step": .int(Int64(index)), "op": .string("runDue"), "result": .list(times)]))
+    }
     func speak(_ slot: Slot, _ step: CValue) throws {
         let text = try In.text(step, "text")
         let options = SpeakOptions(balloon: In.flagOrNil(step, "balloon"), interrupt: In.flag(step, "interrupt"))
         let spec = step["speech"]
+        if let encoded = step["encoded"], case .object = encoded {
+            // R3 (Runtime.md §16.5): encoded audio with a declared duration; "sink" scripts what the platform output does with it.
+            let data = try ConformanceRunner.base64(try In.text(encoded, "data"))
+            let declared = try In.int(encoded, "durationMs")
+            let audio = try EncodedAudio(data: data, mediaType: try In.text(encoded, "type"),
+                                         durationMs: declared < Int64(Int32.min) || declared > Int64(Int32.max) ? -1 : Int(declared))
+            let behavior = In.textOrNil(encoded, "sink") ?? "plays"
+            if !["plays", "unsupported", "decoder-error", "playback-error"].contains(behavior) {
+                throw ConformanceError("fixture", "Unknown encoded sink behavior: " + behavior)
+            }
+            outputs[ObjectIdentifier(audio)] = (audio, behavior, In.int(encoded, "decodedMs", Int64(audio.durationMs)))
+            track(slot, try slot.agent.speak(text, audio: audio, options: options))
+            return
+        }
         if In.flag(step, "recorded") {
             guard let spec else { throw ConformanceError("fixture", "Recorded speech needs a 'speech' object.") }
             let s = try ScriptedSpeechProvider.build(spec, voice: nil)
@@ -209,6 +272,18 @@ final class ScriptSession {
         do { return try agent.composeFrame().map { SHA256.hex($0.pixels) } ?? "none" }
         catch { if let code = ConformanceRunner.errorCode(error) { return "error:" + code }; return "error:unknown" }
     }
+    /// What the scripted platform output does with each encoded audio a `speak` step sent (R3); the audio is kept for its identity.
+    var outputs: [ObjectIdentifier: (audio: EncodedAudio, behavior: String, decodedMs: Int64)] = [:]
+    func outputOf(_ audio: EncodedAudio) -> (behavior: String, decodedMs: Int64) {
+        outputs[ObjectIdentifier(audio)].map { ($0.behavior, $0.decodedMs) } ?? ("plays", Int64(audio.durationMs))
+    }
+    func recordEncoded(agent: String, _ sent: EncodedAudio, offsetMs: Double) {
+        do {
+            audio.append(.object(["t": .int(try Canonical.milli(clock.nowMs)), "agent": .string(agent), "channel": .string("speech"), "op": .string("play"),
+                                  "encoded": .string(SHA256.hex(sent.data)), "type": .string(sent.mediaType),
+                                  "duration": .int(try Canonical.milli(Double(sent.durationMs))), "offset": .int(try Canonical.milli(offsetMs))]))
+        } catch let e as ConformanceError { record(e) } catch { record(ConformanceError("non-finite", "\(error)")) }
+    }
     func recordAudio(agent: String, channel: String, op: String, clip: WaveAudio?, offsetMs: Double) {
         do {
             var o: [String: CValue] = ["t": .int(try Canonical.milli(clock.nowMs)), "agent": .string(agent), "channel": .string(channel), "op": .string(op)]
@@ -233,11 +308,23 @@ final class ScriptSession {
 
     /// An output that plays nothing and records what the runtime sends to it: every clip started and every stop that cuts a clip still
     /// sounding.
-    final class RecordingSink: AudioSink {
+    final class RecordingSink: EncodedAudioSink {
         unowned let session: ScriptSession
         let agent: String, channel: String
         var soundingUntil = -1.0
         init(session: ScriptSession, agent: String, channel: String) { self.session = session; self.agent = agent; self.channel = channel }
+        /// Encoded speech (R3): recorded as sent; the scripted behavior then plays it for its decoded length or reports a problem
+        /// synchronously (an output that does not sound records no stop).
+        func playEncoded(_ audio: EncodedAudio, offsetMs: Double, problem: @escaping @Sendable (String) -> Void) {
+            session.recordEncoded(agent: agent, audio, offsetMs: offsetMs)
+            let (behavior, decodedMs) = session.outputOf(audio)
+            switch behavior {
+            case "plays": soundingUntil = session.nowMs + Double(decodedMs) - offsetMs
+            case "unsupported": soundingUntil = -1; problem("the output cannot play " + audio.mediaType)
+            case "decoder-error": soundingUntil = -1; problem("the decoder rejected the audio")
+            default: soundingUntil = -1; problem("the output failed")
+            }
+        }
         func play(_ clip: WaveAudio, offsetMs: Double) {
             session.recordAudio(agent: agent, channel: channel, op: "play", clip: clip, offsetMs: offsetMs)
             soundingUntil = session.nowMs + clip.durationMs - offsetMs

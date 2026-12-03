@@ -234,6 +234,8 @@ public final class CharacterHost {
         }
         on(AudioSessionSupport.routeChangeNotification) { host, note in
             if AudioSessionSupport.deviceLost(note) {
+                // Encoded speech that was playing is reported first (stopping the voice forgets its playback; R3, at most one error per speech).
+                host.audioOutput.reportOutputProblem("the audio output device was lost")
                 for c in host.characters { c.agent.audio.player?.stop(); c.agent.stopSpeechOutput() }
                 host.onLifecycle?(.audioRouteLost)
             }
@@ -293,6 +295,12 @@ public final class HostedCharacter {
     @discardableResult public func play(state: String) async throws -> RequestResult { try await agent.playState(state).completed() }
     @discardableResult public func speak(_ text: String) async throws -> RequestResult { try await agent.speak(text).completed() }
     @discardableResult public func think(_ text: String) async throws -> RequestResult { try await agent.think(text).completed() }
+    /// Speaks recorded speech from encoded (MP3) audio, timed by its declared duration (Runtime.md §16.5, extension R3).
+    @discardableResult public func speak(_ text: String, audio: EncodedAudio) async throws -> RequestResult {
+        try await agent.speak(text, audio: audio).completed()
+    }
+    /// Waits `milliseconds` in this character's queue (Runtime.md §4.6, extension R1).
+    @discardableResult public func wait(milliseconds: Int) async throws -> RequestResult { try await agent.wait(milliseconds: milliseconds).completed() }
     @discardableResult public func move(to point: CGPoint, speed: Double? = nil) async throws -> RequestResult {
         try await agent.moveTo(x: Double(point.x), y: Double(point.y), speed: speed).completed()
     }

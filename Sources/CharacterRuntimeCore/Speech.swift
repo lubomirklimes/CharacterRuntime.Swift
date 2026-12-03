@@ -77,6 +77,50 @@ public struct SpeechContent: Sendable {
     }
 }
 
+/// Encoded audio that the portable runtime does not decode: recorded speech from encoded audio with a declared duration (extension R3,
+/// Runtime.md §16.5; CharacterPack.md §8.1). The runtime times the speech by `durationMs` only and hands the bytes to the speech output
+/// (`EncodedAudioSink`); decoding is a platform service and its result never changes logical behavior. Immutable.
+///
+/// Media types: `audio/mpeg` (MPEG-1/2 Layer III). WAVE audio (`audio/wav`) is decoded portably instead: it is spoken as recorded speech
+/// with `WaveAudio` (`CharacterAgent.speak(_:options:)` with `SpeechContent`), timed by its decoded duration.
+public final class EncodedAudio: @unchecked Sendable, CustomStringConvertible {
+    // @unchecked: every stored property is an immutable value.
+    /// The media type of MPEG Layer III audio.
+    public static let mpeg = "audio/mpeg"
+    /// The longest declared duration (the speech duration limit, Runtime.md §19).
+    public static let maxDurationMs = 600_000
+    /// The encoded bytes, as stored.
+    public let data: [UInt8]
+    /// The media type in its canonical lowercase form.
+    public let mediaType: String
+    /// The declared logical duration in milliseconds: the speech's duration on every platform, whatever the decoded length.
+    public let durationMs: Int
+    public var length: Int { data.count }
+
+    /// - Parameters:
+    ///   - data: the encoded bytes, as stored.
+    ///   - mediaType: `EncodedAudio.mpeg` (compared without regard to ASCII case); another type is misuse (`InvalidArgumentError`).
+    ///   - durationMs: the declared logical duration, 0 … `maxDurationMs` milliseconds; another value is misuse (`InvalidArgumentError`).
+    public init(data: [UInt8], mediaType: String, durationMs: Int) throws {
+        if !Self.asciiEqualIgnoringCase(mediaType, Self.mpeg) {
+            throw InvalidArgumentError("Encoded speech audio must be \(Self.mpeg) (audio/wav is decoded portably: speak it as SpeechContent).")
+        }
+        if durationMs < 0 || durationMs > Self.maxDurationMs { throw InvalidArgumentError("The declared duration is 0 to \(Self.maxDurationMs) ms.") }
+        self.data = data; self.mediaType = Self.mpeg; self.durationMs = durationMs
+    }
+    /// - Parameter data: the encoded bytes (copied).
+    public convenience init(data: Data, mediaType: String, durationMs: Int) throws { try self.init(data: [UInt8](data), mediaType: mediaType, durationMs: durationMs) }
+
+    static func asciiEqualIgnoringCase(_ a: String, _ b: String) -> Bool {
+        let x = Array(a.utf8), y = Array(b.utf8)
+        if x.count != y.count { return false }
+        func fold(_ c: UInt8) -> UInt8 { c >= 0x41 && c <= 0x5A ? c + 0x20 : c }
+        for i in 0..<x.count where fold(x[i]) != fold(y[i]) { return false }
+        return true
+    }
+    public var description: String { "\(mediaType), \(data.count) bytes, declared \(durationMs) ms" }
+}
+
 /// The pending result of one synthesis. A provider completes it once (possibly later, from any thread); the runtime polls it at logical
 /// times, so the scheduler never waits on a thread. Thread-safe.
 public final class SpeechSynthesis: @unchecked Sendable {

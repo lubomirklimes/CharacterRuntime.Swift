@@ -11,6 +11,17 @@ public protocol AudioSink: AnyObject {
     func close()
 }
 
+/// A speech output that can also play `EncodedAudio` (extension R3, Runtime.md §16.5). An output without this protocol cannot play encoded
+/// audio: the speech is then silent with one `speech-audio` runtime error.
+public protocol EncodedAudioSink: AudioSink {
+    /// Stops what the voice plays and starts `audio` `offsetMs` milliseconds into it (decoding as the platform does). A problem — no decoder
+    /// for the media type, a decoder error, a playback failure — is reported through `problem`, during the call or later from any thread,
+    /// and the voice stays silent from that point. The runtime calls `stop()` at the end of the speech (decoded audio longer than the
+    /// declared duration is cut there) and when the speech is cancelled, interrupted or paused; it restarts the audio at the logical offset
+    /// on resume.
+    func playEncoded(_ audio: EncodedAudio, offsetMs: Double, problem: @escaping @Sendable (String) -> Void)
+}
+
 /// An output that plays nothing (agents without audio still time their sound effects).
 public final class NullAudioSink: AudioSink {
     public init() {}

@@ -222,6 +222,33 @@ func kinds(_ events: [AgentEvent]) -> [String] {
         #expect(idle.first?.timeMs == 100)
         #expect(rig.agent.idleLevel == 1)
     }
+    @Test func idleCountsFromTheAgentsCreationNotFromTimeZero() throws {
+        // An agent created visible at 10,000 ms that never had a request: the first idle is due 4,000 ms after its creation (the processed
+        // time before the first advance, Runtime.md §4.7), never at a time before it existed (Runtime.md §2, §12).
+        func idleStarts(_ events: [AgentEvent]) -> [Double] {
+            events.compactMap { if case .requestStarted(_, .idle, _, _) = $0.kind { return $0.timeMs }; return nil }
+        }
+        let clock = ManualClock(start: 10_000)
+        let host = AgentHost(clock: clock)
+        var options = AgentOptions(); options.initialVisibility = .visible
+        let late = try host.load(bytes: SyntheticAcs.runtime().build(), sourceName: "synthetic", options: options)
+        #expect(late.nextDueTime() == 14_000)
+        var events = host.advance()
+        while clock.nowMs < 15_000 { clock.advance(10); events += host.advance() }
+        #expect(idleStarts(events) == [14_000])
+        #expect(events.allSatisfy { $0.timeMs >= 10_000 })
+        // Created at 1,000 ms and paused for 2,000 ms before its first request: 1,000 + 4,000 + 2,000.
+        let early = ManualClock(start: 1000)
+        let other = AgentHost(clock: early)
+        let paused = try other.load(bytes: SyntheticAcs.runtime().build(), sourceName: "synthetic", options: options)
+        func run(_ ms: Double) -> [AgentEvent] {
+            var all = other.advance(); let end = early.nowMs + ms
+            while early.nowMs < end { early.advance(10); all += other.advance() }
+            return all
+        }
+        run(500); paused.pause(); run(2000); paused.resume()
+        #expect(idleStarts(run(4000)).first == 7000)
+    }
     @Test func movementInterpolatesAndEndsAtTheTarget() throws {
         let rig = try Rig()
         let move = try rig.agent.moveTo(x: 100, y: 0, speed: 1000)

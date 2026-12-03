@@ -4,11 +4,25 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+# Every run step is bash with -e and pipefail (GitHub's `shell: bash`); multi-command steps also start with `set -euo pipefail`, so a
+# failing command anywhere in a step fails the step.
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The published digests (conformance/specifications/Conformance.md §2, §2.1, §12.1). The manifests are authoritative; these pin them so
+  # that a changed manifest cannot pass silently.
+  RUNTIME_SHA256: 0dbd5e9aa999ef0f626b6f357da2cfe3cbdd37534855ffb3ab6457d24a156991
+  RUNTIME_BASELINE_SHA256: 05487d93fbadd80dbce423ee9569382a6daead572cd44b1813e1acf072231ccf
+  SCRIPT_SHA256: 361376a2ad4a4ae4456039568ae34ff101b192b91e26e2e2839b053c9f733517
+  PACK_SHA256: e2b4394b1ff6fc562a06c77d3954fd4d6514c9c92091b500b773da04bb08849a
+
 jobs:
   package:
     name: Package, tests and conformance
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
         with:
@@ -16,25 +30,59 @@ jobs:
           persist-credentials: false
       - name: Toolchain
         run: |
+          set -euo pipefail
           xcodebuild -version
           swift --version
       - name: Debug build
         run: swift build
       - name: Release build
         run: swift build -c release
-      # Deterministic tests. Speech synthesis and audio output are machine capabilities: their tests report, but do not require, them.
+      # Deterministic tests of every target (Acs, Core, Apple, Script, Pack, ScriptPack, Conformance). Speech synthesis and audio output
+      # are machine capabilities: their tests report, but do not require, them.
       - name: Swift Testing suite
         run: swift test
-      - name: Conformance suite
-        run: swift run -c release characterruntime-conformance --suite conformance --result conformance-result.json
-      - name: Verify the canonical digest
+      # The three suites of the conformance repository, each with its digest pinned; the runtime suite also reports and pins its
+      # baseline runtime-1.0 (371 fixtures of C1–C14). The runner exits non-zero when a fixture fails or a digest differs.
+      - name: Conformance suites (runtime, script, pack)
         run: |
-          digest=$(python3 -c "import json;print(json.load(open('conformance-result.json'))['suiteSha256'])")
-          expected=$(python3 -c "import json;print(json.load(open('conformance/manifest.json'))['suiteSha256'])")
-          echo "suite digest:    $digest"
-          echo "manifest digest: $expected"
-          test "$digest" = "$expected"
-          test "$digest" = "a4a3d5af393b5b75080afd2358dee28be5d812adb16122c7ada3376acd0e7510"
+          set -euo pipefail
+          runner="$(swift build -c release --show-bin-path)/characterruntime-conformance"
+          mkdir -p conformance-results
+          status=0
+          "$runner" --suite conformance --set runtime --result conformance-results/runtime-result.json \
+            --expect "runtime=$RUNTIME_SHA256" --expect-baseline "runtime-1.0=$RUNTIME_BASELINE_SHA256" || status=1
+          "$runner" --suite conformance --set script --result conformance-results/script-result.json --expect "script=$SCRIPT_SHA256" || status=1
+          "$runner" --suite conformance --set pack --result conformance-results/pack-result.json --expect "pack=$PACK_SHA256" || status=1
+          exit "$status"
+      - name: Verify the canonical digests of the result files
+        run: |
+          set -euo pipefail
+          check() {
+            local file="$1" key="$2" expected="$3" actual
+            actual=$(python3 -c "import json,sys; v=json.load(open(sys.argv[1])); [v := v[k] for k in sys.argv[2].split('/')]; print(v)" "$file" "$key")
+            echo "$file $key: $actual"
+            test "$actual" = "$expected"
+          }
+          check conformance-results/runtime-result.json suiteSha256 "$RUNTIME_SHA256"
+          check conformance-results/runtime-result.json expectedSuiteSha256 "$RUNTIME_SHA256"
+          check conformance-results/runtime-result.json baselines/runtime-1.0/suiteSha256 "$RUNTIME_BASELINE_SHA256"
+          check conformance-results/script-result.json suiteSha256 "$SCRIPT_SHA256"
+          check conformance-results/pack-result.json suiteSha256 "$PACK_SHA256"
+          for suite in runtime script pack; do
+            check "conformance-results/$suite-result.json" failed 0
+          done
+      # vectors/MathVectors.json (fdlibm 5.3, Conformance.md §12.5) and vectors/RandomVectors.json, bit for bit.
+      - name: Math and random vectors
+        run: |
+          set -euo pipefail
+          "$(swift build -c release --show-bin-path)/characterruntime-conformance" --suite conformance --set none --vectors
+      - name: Upload conformance results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: conformance-results
+          path: conformance-results/
+          if-no-files-found: ignore
 
   apple:
     name: iOS SDK and reference players
@@ -49,6 +97,7 @@ jobs:
         run: xcodebuild -scheme CharacterRuntime-Package -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
       - name: iOS Simulator tests
         run: |
+          set -euo pipefail
           id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
           xcodebuild -scheme CharacterRuntime-Package -destination "id=$id" test
       - name: CharacterPlayer.macOS

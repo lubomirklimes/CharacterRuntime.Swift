@@ -5,23 +5,39 @@ import Foundation
 import CharacterRuntimeAcs
 import CharacterRuntimeCore
 
-/// One conformance fixture.
+/// One conformance fixture of any suite (Conformance.md §4, §12.2); its `format` selects the suite.
 public struct ConformanceFixture: Sendable {
-    public static let format = "characterruntime-conformance/1"
-    public static let resultFormat = "characterruntime-conformance-result/1"
+    /// The runtime suite's fixture format.
+    public static let format = ConformanceSuite.runtime.fixtureFormat
+    /// The runtime suite's result file format.
+    public static let resultFormat = ConformanceSuite.runtime.resultFormat
     public let id, group, kind, title, label: String
+    public let rules: [String]
     public let input: [String: CValue]
     public let expected: CValue
     public let expectedSha256: String
+    /// The suite the fixture's `format` names.
+    public let suite: ConformanceSuite
+
+    public init(id: String, group: String, kind: String, title: String, rules: [String] = [], label: String, input: [String: CValue],
+                expected: CValue, expectedSha256: String, suite: ConformanceSuite = .runtime) {
+        self.id = id; self.group = group; self.kind = kind; self.title = title; self.rules = rules; self.label = label
+        self.input = input; self.expected = expected; self.expectedSha256 = expectedSha256; self.suite = suite
+    }
 
     public static func parse(_ bytes: [UInt8]) throws -> ConformanceFixture {
         guard case .object(let o) = try Canonical.parse(bytes) else { throw ConformanceError("fixture", "A fixture is a JSON object.") }
         func text(_ key: String) throws -> String { guard let s = o[key]?.string else { throw ConformanceError("fixture", "Fixture member '\(key)' is missing.") }; return s }
-        if try text("format") != format { throw ConformanceError("fixture-format", "Unsupported fixture format.") }
+        let format = try text("format")
+        guard let suite = ConformanceSuite.of(format: format) else { throw ConformanceError("fixture-format", "Unsupported fixture format '\(format)'.") }
+        let rules = try (o["rules"]?.list ?? []).map { r -> String in
+            guard let s = r.string else { throw ConformanceError("fixture", "Fixture member 'rules' is a list of strings.") }
+            return s
+        }
         guard let input = o["input"]?.object else { throw ConformanceError("fixture", "Fixture member 'input' is missing.") }
         guard let expected = o["expected"] else { throw ConformanceError("fixture", "Fixture member 'expected' is missing.") }
-        return ConformanceFixture(id: try text("id"), group: try text("group"), kind: try text("kind"), title: try text("title"), label: try text("label"),
-                                  input: input, expected: expected, expectedSha256: try text("expectedSha256"))
+        return ConformanceFixture(id: try text("id"), group: try text("group"), kind: try text("kind"), title: try text("title"), rules: rules,
+                                  label: try text("label"), input: input, expected: expected, expectedSha256: try text("expectedSha256"), suite: suite)
     }
 }
 
@@ -33,16 +49,46 @@ public struct FixtureResult: Sendable {
     public let expectedSha256: String
     public let actualSha256: String
     public let actual: CValue
+    /// Where the actual result first differs from the expected one (nil when it passes).
     public let difference: String?
+
+    func failing(_ difference: String) -> FixtureResult {
+        FixtureResult(id: id, group: group, pass: false, expectedSha256: expectedSha256, actualSha256: actualSha256, actual: actual, difference: difference)
+    }
 }
 
-/// The outcome of a suite: per-fixture hashes and the digest over all of them.
+/// The digests and counts of one baseline in a run (Conformance.md §8).
+public struct BaselineResult: Sendable {
+    public let baseline: SuiteBaseline
+    public let passed: Int
+    public let total: Int
+    /// The digest over the actual hashes of the baseline's fixtures that were run.
+    public let suiteSha256: String
+    /// The digest over their expected hashes.
+    public let expectedSuiteSha256: String
+    /// Every fixture of the baseline was run.
+    public var complete: Bool { total == baseline.fixtures }
+    /// The implementation conforms to the baseline: both digests equal the manifest's baseline digest.
+    public var conforms: Bool { suiteSha256 == baseline.suiteSha256 && expectedSuiteSha256 == baseline.suiteSha256 }
+}
+
+/// The outcome of a suite: per-fixture hashes, one digest over all of them, and one per baseline of the manifest.
 public struct SuiteResult: Sendable {
     public let fixtures: [FixtureResult]
     public let implementation: String
     public let platform: String
+    /// The suite that was run: it names the result file's format; only the runtime suite has baselines (§12.4).
+    public var suite: ConformanceSuite = .runtime
+    /// The baselines of the manifest (§2.1).
+    public var baselines: [SuiteBaseline] = []
+
+    public init(fixtures: [FixtureResult], implementation: String, platform: String, suite: ConformanceSuite = .runtime, baselines: [SuiteBaseline] = []) {
+        self.fixtures = fixtures; self.implementation = implementation; self.platform = platform; self.suite = suite; self.baselines = baselines
+    }
+
     public var passed: Int { fixtures.filter { $0.pass }.count }
     public var failed: Int { fixtures.count - passed }
+    /// SHA-256 over the lines "<id> <hash>\n" in ordinal id order (the suite digest form, Conformance.md §8).
     static func digest(_ lines: [(String, String)]) -> String {
         SHA256.hex(Array(lines.sorted { $0.0.utf16.lexicographicallyPrecedes($1.0.utf16) }.map { "\($0.0) \($0.1)\n" }.joined().utf8))
     }
@@ -51,47 +97,53 @@ public struct SuiteResult: Sendable {
     /// The same digest over the expected hashes.
     public var expectedSuiteSha256: String { SuiteResult.digest(fixtures.map { ($0.id, $0.expectedSha256) }) }
 
-    /// The result file (Conformance.md §8).
+    /// Per group (the fixtures' `group`): passed and total, in ordinal group order.
+    public var byGroup: [(group: String, passed: Int, total: Int)] {
+        var map = [String: (Int, Int)]()
+        for f in fixtures { let c = map[f.group] ?? (0, 0); map[f.group] = (c.0 + (f.pass ? 1 : 0), c.1 + 1) }
+        return map.keys.sorted { $0.utf16.lexicographicallyPrecedes($1.utf16) }.map { ($0, map[$0]!.0, map[$0]!.1) }
+    }
+
+    /// Every baseline over the fixtures of its groups that were run.
+    public var baselineResults: [BaselineResult] {
+        baselines.map { b in
+            let members = fixtures.filter { b.groups.contains($0.group) }
+            return BaselineResult(baseline: b, passed: members.filter { $0.pass }.count, total: members.count,
+                                  suiteSha256: SuiteResult.digest(members.map { ($0.id, $0.actualSha256) }),
+                                  expectedSuiteSha256: SuiteResult.digest(members.map { ($0.id, $0.expectedSha256) }))
+        }
+    }
+
+    /// The result file (Conformance.md §8, §12.4); `full` adds every actual result. The script and pack result files have no baselines.
     public func json(full: Bool = false) -> String {
         var groups = [String: CValue]()
-        for f in fixtures {
-            let p = groups[f.group]?["passed"]?.int ?? 0, t = groups[f.group]?["total"]?.int ?? 0
-            groups[f.group] = .object(["passed": .int(p + (f.pass ? 1 : 0)), "total": .int(t + 1)])
-        }
+        for g in byGroup { groups[g.group] = .object(["passed": .int(Int64(g.passed)), "total": .int(Int64(g.total))]) }
         let list: [CValue] = fixtures.sorted { $0.id.utf16.lexicographicallyPrecedes($1.id.utf16) }.map { f in
             var o: [String: CValue] = ["id": .string(f.id), "pass": .bool(f.pass), "sha256": .string(f.actualSha256)]
             if !f.pass { o["expectedSha256"] = .string(f.expectedSha256); o["difference"] = f.difference.map(CValue.string) ?? .null }
             if full || !f.pass { o["actual"] = f.actual }
             return .object(o)
         }
-        return Canonical.serialize(.object([
-            "format": .string(ConformanceFixture.resultFormat), "implementation": .string(implementation), "platform": .string(platform),
+        var result: [String: CValue] = [
+            "format": .string(suite.resultFormat), "implementation": .string(implementation), "platform": .string(platform),
             "total": .int(Int64(fixtures.count)), "passed": .int(Int64(passed)), "failed": .int(Int64(failed)),
             "suiteSha256": .string(suiteSha256), "expectedSuiteSha256": .string(expectedSuiteSha256), "groups": .object(groups), "fixtures": .list(list),
-        ]))
+        ]
+        if suite == .runtime {
+            var b = [String: CValue]()
+            for r in baselineResults {
+                b[r.baseline.name] = .object(["suiteSha256": .string(r.suiteSha256), "expectedSuiteSha256": .string(r.expectedSuiteSha256),
+                                              "passed": .int(Int64(r.passed)), "total": .int(Int64(r.total))])
+            }
+            result["baselines"] = .object(b)
+        }
+        return Canonical.serialize(.object(result))
     }
 }
 
-/// The committed fixture set (`manifest.json`).
-public struct ConformanceManifest: Sendable {
-    public let fixtures: [(id: String, file: String, sha256: String)]
-    public let suiteSha256: String
-    public static func parse(_ bytes: [UInt8]) throws -> ConformanceManifest {
-        guard case .object(let o) = try Canonical.parse(bytes), o["format"]?.string == ConformanceFixture.format, let list = o["fixtures"]?.list else {
-            throw ConformanceError("manifest", "Not a conformance manifest.")
-        }
-        let fixtures = try list.map { v -> (id: String, file: String, sha256: String) in
-            guard let id = v["id"]?.string, let file = v["file"]?.string, let sha = v["sha256"]?.string else { throw ConformanceError("manifest", "Malformed fixture entry.") }
-            return (id, file, sha)
-        }
-        let suite = SuiteResult.digest(fixtures.map { ($0.id, $0.sha256) })
-        if o["suiteSha256"]?.string != suite { throw ConformanceError("manifest", "The manifest's suiteSha256 does not match its fixture list.") }
-        return ConformanceManifest(fixtures: fixtures, suiteSha256: suite)
-    }
-}
-
-/// The Swift conformance runner: executes fixtures through the public CharacterRuntime API and produces canonical results. It contains no
-/// behavior of its own; it only drives the runtime and writes down what it observes.
+/// The Swift conformance runner: executes fixtures through the public CharacterRuntime API (and the CharacterScript and CharacterPack
+/// modules) and produces canonical results. It contains no behavior of its own; it only drives the implementation and writes down what
+/// it observes.
 public enum ConformanceRunner {
     public static let implementationName = "CharacterRuntime.Swift"
     public static var platformDescription: String {
@@ -101,43 +153,94 @@ public enum ConformanceRunner {
         #else
         let arch = "x86_64"
         #endif
-        return "Swift \(ProcessInfo.processInfo.operatingSystemVersionString) \(v.majorVersion).\(v.minorVersion) \(arch)"
+        #if os(iOS)
+        let os = "iOS"
+        #else
+        let os = "macOS"
+        #endif
+        return "Swift on \(os) \(v.majorVersion).\(v.minorVersion).\(v.patchVersion) \(arch)"
     }
 
-    /// Runs every fixture of the set at `root` (its `manifest.json`), optionally only those whose id passes `filter`.
-    public static func runSuite(root: URL, filter: ((String) -> Bool)? = nil) throws -> SuiteResult {
-        func read(_ path: String) throws -> [UInt8] { [UInt8](try Data(contentsOf: root.appendingPathComponent(path))) }
-        let manifest = try ConformanceManifest.parse(try read("manifest.json"))
+    /// Reads files of the repository at `root` by their path relative to it.
+    public static func fileReader(root: URL) -> (String) throws -> [UInt8] {
+        { path in [UInt8](try Data(contentsOf: root.appendingPathComponent(path))) }
+    }
+
+    /// Runs every fixture of `suite` in the conformance repository at `root` (its manifest: `manifest.json`, `script/manifest.json` or
+    /// `pack/manifest.json`), optionally only those whose id passes `filter`.
+    public static func runSuite(root: URL, suite: ConformanceSuite = .runtime, filter: ((String) -> Bool)? = nil) throws -> SuiteResult {
+        try runSuite(readFile: fileReader(root: root), suite: suite, filter: filter)
+    }
+
+    /// Runs a suite; `readFile` reads a file by its path relative to the repository root.
+    public static func runSuite(readFile: @escaping (String) throws -> [UInt8], suite: ConformanceSuite = .runtime,
+                                filter: ((String) -> Bool)? = nil) throws -> SuiteResult {
+        let manifest = try ConformanceManifest.parse(try readFile(suite.manifestPath), suite: suite)
         var results = [FixtureResult]()
         for entry in manifest.fixtures {
             if let filter, !filter(entry.id) { continue }
-            let fixture = try ConformanceFixture.parse(try read(entry.file))
-            var result = run(fixture, read: read)
-            if result.pass && fixture.expectedSha256 != entry.sha256 {
-                result = FixtureResult(id: result.id, group: result.group, pass: false, expectedSha256: result.expectedSha256, actualSha256: result.actualSha256,
-                                       actual: result.actual, difference: "$: the manifest lists another expected hash for this fixture")
-            }
+            let fixture = try ConformanceFixture.parse(try readFile(entry.file))
+            if fixture.suite != suite { throw ConformanceError("fixture-format", "\(entry.file) is not a fixture of the \(suite.name) suite.") }
+            if fixture.id != entry.id { throw ConformanceError("manifest", "\(entry.file) has the id '\(fixture.id)', the manifest lists '\(entry.id)'.") }
+            var result = run(fixture, readFile: readFile, manifest: manifest)
+            if result.pass && fixture.expectedSha256 != entry.sha256 { result = result.failing("$: the manifest lists another expected hash for this fixture") }
             results.append(result)
         }
-        return SuiteResult(fixtures: results, implementation: implementationName, platform: platformDescription)
+        return SuiteResult(fixtures: results, implementation: implementationName, platform: platformDescription, suite: suite, baselines: manifest.baselines)
     }
 
-    /// Runs one fixture and compares its canonical result with the expected one.
-    public static func run(_ fixture: ConformanceFixture, read: @escaping (String) throws -> [UInt8]) -> FixtureResult {
+    /// Runs one fixture and compares its canonical result with the expected one. Named inputs are read from the files `manifest` lists
+    /// (Conformance.md §12.1), or from `inputs/<name>.b64` without a manifest; `read` reads a file by its path relative to the
+    /// repository root.
+    public static func run(_ fixture: ConformanceFixture, manifest: ConformanceManifest? = nil, read: @escaping (String) throws -> [UInt8]) -> FixtureResult {
+        run(fixture, readFile: read, manifest: manifest)
+    }
+
+    /// `executor` is the guarded execution (replaceable in the runner's own tests).
+    static func run(_ fixture: ConformanceFixture, readFile: @escaping (String) throws -> [UInt8], manifest: ConformanceManifest?,
+                    executor: (String, [String: CValue], @escaping (String) throws -> [UInt8]) throws -> CValue = { try executeGuarded($0, $1, named: $2) }) -> FixtureResult {
+        let named: (String) throws -> [UInt8] = manifest.map { m in { name in try m.readInput(name, readFile: readFile) } }
+            ?? { name in try FixtureInputs.base64(String(decoding: try readFile(FixtureInputs.pathOf(name)), as: UTF8.self)) }
         var actual: CValue
-        do { actual = try execute(fixture.kind, fixture.input) { name in try inputBytes(read, name) } }
-        catch let e as ConformanceError { actual = .object(["runnerError": .string(e.code)]) }
-        catch { actual = .object(["runnerError": .string("fixture")]) }
+        var granularity: String?
+        // A script-run fixture that fails the four-granularity rule fails with "<variant>:<path>" (Conformance.md §12.4, §13.6).
+        do { actual = try executor(fixture.kind, fixture.input, named) }
+        catch let g as GranularityError { actual = g.result; granularity = g.difference }
+        catch { actual = exceptionResult(error) }
         let hash = Canonical.hash(actual)
-        var difference = Canonical.firstDifference(fixture.expected, actual)
+        var difference = granularity ?? Canonical.firstDifference(fixture.expected, actual)
+        // A runner error never matches; name it instead of the first member it lacks.
+        if granularity == nil, difference != nil, let code = actual["runnerError"]?.string, fixture.expected["runnerError"] == nil {
+            difference = "$: runner error \(code)" + (actual["exception"]?.string.map { " (\($0))" } ?? "")
+        }
+        // The stored hash must be the hash of the stored expected value: a fixture edited by hand without its hash is reported.
         if difference == nil && Canonical.hash(fixture.expected) != fixture.expectedSha256 { difference = "$: expectedSha256 does not match the expected value of the fixture file" }
         return FixtureResult(id: fixture.id, group: fixture.group, pass: difference == nil, expectedSha256: fixture.expectedSha256, actualSha256: hash,
                              actual: actual, difference: difference)
     }
 
+    /// Executes a fixture input and never fails except by the four-granularity rule: a runner error is `{"runnerError": code}`
+    /// (Conformance.md §7) and an unexpected error of the implementation is reported as
+    /// `{"runnerError": "exception", "exception": "<type>: <message>"}` — a defect that never matches an expectation. Only a
+    /// `GranularityError` is thrown (it carries the as-written result).
+    public static func executeGuarded(_ kind: String, _ input: [String: CValue], named: @escaping (String) throws -> [UInt8]) throws -> CValue {
+        do { return try execute(kind, input, character: named) }
+        catch let e as ConformanceError { return .object(["runnerError": .string(e.code)]) }
+        catch let g as GranularityError { throw g }
+        catch { return exceptionResult(error) }
+    }
+
+    static func exceptionResult(_ error: Error) -> CValue {
+        .object(["runnerError": .string("exception"), "exception": .string("\(String(reflecting: type(of: error))): \(error)")])
+    }
+
     /// Executes one fixture input. Expected failures are results (`{"error": code}`), never thrown; a `ConformanceError` means the fixture
     /// itself is unusable.
     public static func execute(_ kind: String, _ input: [String: CValue], character: @escaping (String) throws -> [UInt8]) throws -> CValue {
+        // The script and pack kinds map their implementations' own outcomes (diagnostics, refusals, pack error codes) themselves; an
+        // error that escapes them is a defect and is never folded into an expected error code.
+        if ScriptKinds.handles(kind) { return try ScriptKinds.execute(kind, input, named: character) }
+        if PackKinds.handles(kind) { return try PackKinds.execute(kind, input, named: character) }
         do {
             switch kind {
             case "parse": return try CharacterDescription.describe(try open(input, character))
@@ -169,12 +272,7 @@ public enum ConformanceRunner {
 
     // MARK: Inputs
 
-    static func inputBytes(_ read: (String) throws -> [UInt8], _ name: String) throws -> [UInt8] { try base64(String(decoding: try read("inputs/" + name + ".b64"), as: UTF8.self)) }
-    static func base64(_ text: String) throws -> [UInt8] {
-        let clean = String(text.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) })
-        guard let data = Data(base64Encoded: clean) else { throw ConformanceError("fixture", "Invalid base64.") }
-        return [UInt8](data)
-    }
+    static func base64(_ text: String) throws -> [UInt8] { try FixtureInputs.base64(text) }
     static func hexBytes(_ text: String) throws -> [UInt8] {
         let u = Array(text.utf8)
         guard u.count % 2 == 0 else { throw ConformanceError("fixture", "Invalid hex.") }
@@ -192,19 +290,26 @@ public enum ConformanceRunner {
         else { throw ConformanceError("fixture", "The fixture names no input.") }
         return try mutate(bytes, input["mutations"]?.list)
     }
-    /// Applies the mutation list of a malformed-input fixture, in order (Conformance.md §4).
-    static func mutate(_ source: [UInt8], _ mutations: [CValue]?) throws -> [UInt8] {
+    /// Applies the mutation list of a malformed-input fixture, in order (Conformance.md §4). A mutation outside the bytes is a fixture
+    /// error (never a trap).
+    package static func mutate(_ source: [UInt8], _ mutations: [CValue]?) throws -> [UInt8] {
         guard let mutations else { return source }
         var bytes = source
+        func range(_ offset: Int64, _ count: Int, insert: Bool = false) throws -> Int {
+            guard offset >= 0, offset <= Int64(bytes.count), Int64(count) <= Int64(bytes.count) - offset || (insert && count == 0) else {
+                throw ConformanceError("fixture", "A mutation lies outside the input bytes.")
+            }
+            return Int(offset)
+        }
         for m in mutations {
-            let op = try In.text(m, "op"); let offset = Int(In.int(m, "offset", 0))
+            let op = try In.text(m, "op"); let rawOffset = In.int(m, "offset", 0)
             switch op {
-            case "truncate": bytes.removeSubrange(Int(try In.int(m, "length"))...)
-            case "set": for (i, v) in try hexBytes(try In.text(m, "hex")).enumerated() { bytes[offset + i] = v }
-            case "u16": let v = try In.int(m, "value"); bytes[offset] = UInt8(truncatingIfNeeded: v); bytes[offset + 1] = UInt8(truncatingIfNeeded: v >> 8)
-            case "u32": let v = try In.int(m, "value"); for i in 0..<4 { bytes[offset + i] = UInt8(truncatingIfNeeded: v >> (8 * Int64(i))) }
+            case "truncate": let length = try range(try In.int(m, "length"), 0); bytes.removeSubrange(length...)
+            case "set": let v = try hexBytes(try In.text(m, "hex")); let o = try range(rawOffset, v.count); bytes.replaceSubrange(o..<(o + v.count), with: v)
+            case "u16": let v = try In.int(m, "value"); let o = try range(rawOffset, 2); bytes[o] = UInt8(truncatingIfNeeded: v); bytes[o + 1] = UInt8(truncatingIfNeeded: v >> 8)
+            case "u32": let v = try In.int(m, "value"); let o = try range(rawOffset, 4); for i in 0..<4 { bytes[o + i] = UInt8(truncatingIfNeeded: v >> (8 * Int64(i))) }
             case "append": bytes.append(contentsOf: try hexBytes(try In.text(m, "hex")))
-            case "insert": bytes.insert(contentsOf: try hexBytes(try In.text(m, "hex")), at: offset)
+            case "insert": let v = try hexBytes(try In.text(m, "hex")); bytes.insert(contentsOf: v, at: try range(rawOffset, 0, insert: true))
             default: throw ConformanceError("fixture", "Unknown mutation: " + op)
             }
         }
@@ -296,6 +401,11 @@ enum In {
         return l
     }
     static func listOrEmpty(_ o: CValue, _ key: String) -> [CValue] { o[key]?.list ?? [] }
+    static func map(_ o: CValue, _ key: String) -> [String: CValue]? { o[key]?.object }
+    /// Refuses input members the kind does not define (a fixture error, Conformance.md §12.2).
+    static func members(_ input: [String: CValue], _ kind: String, _ allowed: String...) throws {
+        for key in input.keys where !allowed.contains(key) { throw ConformanceError("fixture", "'\(key)' is not an input member of \(kind).") }
+    }
 }
 
 /// The portable description of decoded audio (Conformance.md §5.5).

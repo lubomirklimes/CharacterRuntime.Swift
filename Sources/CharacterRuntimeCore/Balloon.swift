@@ -129,7 +129,8 @@ final class BalloonController {
     private let emit: (AgentEventKind, Double) -> Void
     private(set) var state = BalloonState.hidden
     private var layout: [(start: Int, text: String)] = []
-    private var hideAt: Double?
+    /// When an auto-hiding balloon hides (nil: no hide is pending). Read by `CharacterAgent.nextDueTime()`.
+    private(set) var hideAt: Double?
     init(emit: @escaping (AgentEventKind, Double) -> Void) { self.emit = emit }
 
     func show(_ time: Double, request: Int64, kind: BalloonKind, text: String, style: BalloonStyle, anchor: AgentPoint, revealAll: Bool) {

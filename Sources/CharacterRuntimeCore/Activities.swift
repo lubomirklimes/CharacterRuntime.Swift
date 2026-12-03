@@ -48,6 +48,7 @@ final class VisibilityActivity: RequestActivity {
         agent.setVisibility(time, animated ? (show ? .showing : .hiding) : (show ? .visible : .hidden))
     }
     func poll(_ now: Double, floor: Double) -> Double? { began ? beganAt : nil }
+    func nextDue() -> Double? { began ? beganAt : nil }
     func end(_ time: Double, status: RequestStatus, reason: RequestEndReason) {
         guard began else { return }
         agent.setVisibility(time, status == .completed && !show ? .hidden : .visible)
@@ -90,6 +91,8 @@ final class MoveActivity: RequestActivity {
         return AgentPoint(x: from.x + (target.x - from.x) * k, y: from.y + (target.y - from.y) * k)
     }
     func poll(_ now: Double, floor: Double) -> Double? { began && start + duration <= now ? start + duration : nil }
+    /// The end of the movement (the only time it emits an event).
+    func nextDue() -> Double? { began && !ended ? start + duration : nil }
     func shift(_ delta: Double) { start += delta }
     func end(_ time: Double, status: RequestStatus, reason: RequestEndReason) {
         guard began && !ended else { return }
@@ -113,8 +116,25 @@ final class WaitActivity: RequestActivity {
         let at = max(max(beginTime, end), min(floor, now))
         return at <= now ? at : nil
     }
+    /// Known once the target is terminal (then at the latest of its end and this wait's start; the agent raises it to the time it
+    /// already processed); unknown while the target runs: its own agent's schedule covers that.
+    func nextDue() -> Double? { target.endedAtMs.map { max(beginTime, $0) } }
     func end(_ time: Double, status: RequestStatus, reason: RequestEndReason) {}
     func shift(_ delta: Double) { beginTime += delta }
+}
+
+/// Timed Wait (extension R1, Runtime.md §4.6): holds the queue for a whole number of milliseconds from the request's start, then completes.
+/// It has no animation (the shown frame and a pending exit path or return stay), it is cancellable, interruptible and stoppable like every
+/// request, and a pause moves its end by the paused duration.
+final class TimedWaitActivity: RequestActivity {
+    let milliseconds: Int
+    var endTime: Double?
+    init(milliseconds: Int) { self.milliseconds = milliseconds }
+    func begin(_ time: Double) { endTime = time + Double(milliseconds) }
+    func poll(_ now: Double, floor: Double) -> Double? { if let e = endTime, e <= now { return e }; return nil }
+    func nextDue() -> Double? { endTime }
+    func shift(_ delta: Double) { if let e = endTime { endTime = e + delta } }
+    func end(_ time: Double, status: RequestStatus, reason: RequestEndReason) {}
 }
 
 /// Speak and Think: speech audio, word timing, lip-sync and the balloon, under the runtime clock.
@@ -133,11 +153,23 @@ final class SpeakActivity: RequestActivity {
     var beginTime = 0.0, start = 0.0, duration = 0.0, ticked = -1.0
     var wordIndex = 0, nextCue = 0
     var cueTimes: [Double] = []
+    var cueShapes: [MouthShape?] = []
     var lastMouth: MouthShape?
+    let encoded: EncodedAudio?
+    /// A `speech-audio` error was raised for this speech's encoded audio (at most one per speech).
+    var audioProblemReported = false
 
-    init(agent: CharacterAgent, handle: AgentRequest, text: String, kind: BalloonKind, content: SpeechContent?, showBalloon: Bool, pacing: BalloonOptions) {
+    init(agent: CharacterAgent, handle: AgentRequest, text: String, kind: BalloonKind, content: SpeechContent?, showBalloon: Bool, pacing: BalloonOptions,
+         encoded: EncodedAudio? = nil) {
         self.agent = agent; self.handle = handle; self.text = text; self.kind = kind; self.showBalloon = showBalloon; self.pacing = pacing
-        if let content {
+        self.encoded = encoded
+        if let encoded {
+            // Recorded speech from encoded audio (extension R3): timed by the declared duration only, like recorded speech with audio and a
+            // duration but without cues (no word marks, approximate lip-sync). The audio itself is a platform service.
+            recorded = true
+            ready = SpeechAudio(audio: nil, durationMs: Double(encoded.durationMs), words: [], visemes: [], phonemes: [], voice: nil,
+                                note: "Recorded speech from encoded \(encoded.mediaType) audio (declared duration).")
+        } else if let content {
             recorded = true
             let d = content.durationMs ?? content.audio?.durationMs ?? SpeechText.paced(text, pacing).duration
             ready = SpeechAudio(audio: content.audio, durationMs: d, words: content.words ?? (content.audio == nil ? SpeechText.paced(text, pacing).words : []),
@@ -146,7 +178,10 @@ final class SpeakActivity: RequestActivity {
         if ready != nil { progress(.ready) }
     }
     var note: String? { nil }
-    func progress(_ p: SpeechProgress) { handle.setSpeech(p, audio: ready.map { $0.audio != nil }, durationMs: ready?.durationMs, note: ready?.note) }
+    func progress(_ p: SpeechProgress) { handle.setSpeech(p, audio: ready != nil ? hasAudio : nil, durationMs: ready?.durationMs, note: ready?.note) }
+    var hasAudio: Bool { ready?.audio != nil || encoded != nil }
+    /// The speech is being presented (started and neither stopped nor finished).
+    var isPresenting: Bool { started && !ended && !speechDone }
 
     /// Starts synthesis at submission (it overlaps the wait in the queue). Without a provider the speech is paced from the text.
     func startSynthesis(_ provider: SpeechProvider?, voice: SpeechVoice?, rate: Int) {
@@ -178,13 +213,15 @@ final class SpeakActivity: RequestActivity {
         mouth.load(cues)
         var times = [Double](); var seenTimes = Set<Double>(); for c in cues where seenTimes.insert(c.timeMs).inserted { times.append(c.timeMs) }
         cueTimes = times; lipSource = source
+        cueShapes = times.map { mouth.at($0) }
         agent.raise(.speechStarted(request: handle.id, text: text, voice: speech.voice?.name, lipSync: source, durationMs: duration, note: speech.note), time)
         if showBalloon && agent.visibilityState != .hidden {
             let style = agent.balloonStyle
             agent.balloonController.show(time, request: handle.id, kind: kind, text: text, style: style, anchor: agent.anchor, revealAll: !style.autoPace)
         }
         progress(.speaking)
-        if let audio = speech.audio { agent.playSpeech(audio, start: time) }
+        if let encoded { agent.playEncodedSpeech(self, encoded, start: time, time: time) }
+        else if let audio = speech.audio { agent.playSpeech(audio, start: time) }
         else if kind == .speech { agent.reportNoSpeechAudio(time, requestId: handle.id, note: speech.note) }
         ticked = time
     }
@@ -208,7 +245,7 @@ final class SpeakActivity: RequestActivity {
         if kind == .speech {
             while nextCue < cueTimes.count && start + cueTimes[nextCue] <= until {
                 let at = start + cueTimes[nextCue]; nextCue += 1
-                let shape = mouth.at(at - start)
+                let shape = shapeAt(at)
                 if shape != lastMouth { lastMouth = shape; agent.raise(.mouth(request: handle.id, shape: shape), at) }
             }
         }
@@ -220,22 +257,52 @@ final class SpeakActivity: RequestActivity {
         if speechDone { return }
         speechDone = true
         progress(.ended)
-        if ready?.audio != nil && !completed { agent.stopSpeechAudio() }
+        // Encoded audio is also stopped at a completed end: its decoded length may exceed the declared duration (R3).
+        if encoded != nil { agent.stopSpeechAudio() }
+        else if ready?.audio != nil && !completed { agent.stopSpeechAudio() }
         if kind == .speech && lastMouth != nil { lastMouth = nil; agent.raise(.mouth(request: handle.id, shape: nil), time) }
         agent.raise(.speechEnded(request: handle.id, completed: completed), time)
         agent.balloonController.finish(time, request: handle.id, completed: completed, hideDelay: pacing.hideDelayMs)
     }
     func mouthAt(_ now: Double) -> MouthShape? {
-        started && !ended && !speechDone && kind == .speech && now >= start && now < start + duration ? mouth.at(now - start) : nil
+        started && !ended && !speechDone && kind == .speech && now >= start && now < start + duration ? shapeAt(now) : nil
+    }
+    /// The shape of the last cue whose logical time (start + offset) is not after `time`. Cue times are compared as logical times, exactly
+    /// as `tick` and `nextDue` reach them: subtracting the start again could round below the offset and present the previous shape
+    /// (Runtime.md §15.3).
+    func shapeAt(_ time: Double) -> MouthShape? {
+        var lo = 0, hi = cueTimes.count
+        while lo < hi { let mid = lo + (hi - lo) / 2; if start + cueTimes[mid] <= time { lo = mid + 1 } else { hi = mid } }
+        return lo == 0 ? nil : cueShapes[lo - 1]
     }
     func state(_ now: Double) -> SpeechState {
         let b = agent.balloonController.state
         return SpeechState(requestId: handle.id, text: text, startedAtMs: start, durationMs: duration, voice: ready?.voice?.name, lipSync: lipSource,
-                           mouth: mouthAt(now), revealedLength: b.requestId == handle.id ? b.revealedLength : 0, hasAudio: ready?.audio != nil)
+                           mouth: mouthAt(now), revealedLength: b.requestId == handle.id ? b.revealedLength : 0, hasAudio: hasAudio)
     }
     func pause() { if started && !ended && !speechDone { agent.stopSpeechAudio() } }
     func resume(_ time: Double) {
-        if started && !ended && !speechDone, let audio = ready?.audio, time - start < duration { agent.playSpeech(audio, start: start) }
+        if !started || ended || speechDone || time - start >= duration { return }
+        if let encoded { agent.playEncodedSpeech(self, encoded, start: start, time: time) }
+        else if let audio = ready?.audio { agent.playSpeech(audio, start: start) }
+    }
+    /// The next word, mouth change or end of the speech; for a speech waiting for its synthesis, its start once the provider has finished
+    /// (unknown before: the provider is outside logical time).
+    func nextDue() -> Double? {
+        if !began || ended { return nil }
+        if !started { return ready != nil || synthesis?.result != nil ? beginTime : nil }
+        if speechDone { return nil }
+        var due = start + duration
+        let words = ready!.words
+        if wordIndex < words.count { due = min(due, start + words[wordIndex].offsetMs) }
+        if kind == .speech {
+            var j = nextCue
+            while j < cueTimes.count && start + cueTimes[j] < due {
+                if shapeAt(start + cueTimes[j]) != lastMouth { due = start + cueTimes[j]; break } // as tick evaluates it
+                j += 1
+            }
+        }
+        return due
     }
     func shift(_ delta: Double) { beginTime += delta; if started { start += delta; ticked += delta } }
     func end(_ time: Double, status: RequestStatus, reason: RequestEndReason) {
@@ -268,7 +335,7 @@ final class IdleBehavior: IdleSource {
         if !enabled || agent.visibilityState != .visible { return nil }
         if levelIndex < 0 { levelIndex = first() }
         if levelIndex < 0 { return nil }
-        let due = max(idleSince, lastActivity) + (lastWasIdle ? options.intervalMs : options.firstDelayMs)
+        let due = dueAfter(idleSince)
         if due > now { return nil }
         let key = agent.stateKey(IdleBehavior.states[levelIndex])!
         let handle = AgentRequest(agent: agent, kind: .idle, name: key)
@@ -278,6 +345,11 @@ final class IdleBehavior: IdleSource {
         plan.activity = Counter(idle: self)
         return (due, plan)
     }
+    /// The due time `next` uses, without its side effects (Runtime.md §4.7).
+    func due(idleSince: Double) -> Double? {
+        enabled && agent.visibilityState == .visible && (levelIndex >= 0 || first() >= 0) ? dueAfter(idleSince) : nil
+    }
+    func dueAfter(_ idleSince: Double) -> Double { max(idleSince, lastActivity) + (lastWasIdle ? options.intervalMs : options.firstDelayMs) }
     func activity(_ time: Double) {
         lastActivity = max(lastActivity, time); lastWasIdle = false; plays = 0
         let f = first()
@@ -300,6 +372,7 @@ final class IdleBehavior: IdleSource {
         init(idle: IdleBehavior) { self.idle = idle }
         func begin(_ time: Double) { began = time }
         func poll(_ now: Double, floor: Double) -> Double? { began }
+        func nextDue() -> Double? { began }
         func end(_ time: Double, status: RequestStatus, reason: RequestEndReason) { if status == .completed { idle.played(time) } }
     }
 }

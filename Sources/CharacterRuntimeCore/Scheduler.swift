@@ -162,11 +162,20 @@ public protocol RequestActivity: AnyObject {
     func shift(_ delta: Double)
     /// A note for the completed request's detail.
     var note: String? { get }
+    /// The logical time of the activity's next scheduled work once it began (an event it emits, or the time it finishes), or nil when that
+    /// time is not known yet (it waits for something outside this agent: another agent's request, a speech provider). A time not later
+    /// than the time already processed means the work became due asynchronously and is processed by the next update. Read-only: it
+    /// changes nothing (`CharacterAgent.nextDueTime()`, Runtime.md §4.7).
+    ///
+    /// Custom activities must implement it whenever they finish or emit events at a logical time: the default (nil, "not known") never
+    /// wakes a host that sleeps until `nextDueTime()`, so such an activity would stall an R2-driven host.
+    func nextDue() -> Double?
 }
 
 extension RequestActivity {
     public func shift(_ delta: Double) {}
     public var note: String? { nil }
+    public func nextDue() -> Double? { nil }
 }
 
 /// A request as submitted to `AnimationScheduler.submit`.
@@ -197,6 +206,16 @@ public protocol IdleSource: AnyObject {
     func next(idleSince: Double, now: Double) -> (due: Double, plan: RequestPlan)?
     /// A request that is not idle was submitted.
     func activity(_ time: Double)
+    /// The time at which `next` would return an idle request (the same rule, without creating one), or nil when idle is not eligible now.
+    /// Read-only (`AnimationScheduler.nextDue()`).
+    ///
+    /// Custom idle sources must implement it: the default (nil) hides their idle requests from `nextDueTime()`, so a host that sleeps
+    /// until that time would never start them.
+    func due(idleSince: Double) -> Double?
+}
+
+extension IdleSource {
+    public func due(idleSince: Double) -> Double? { nil }
 }
 
 /// The streaming, bounded request scheduler: one FIFO queue for every request kind, graceful cancellation, masked StopAll, idle requests,
@@ -466,6 +485,10 @@ public final class AnimationScheduler {
         if presentedFrame >= 0 { emitRest(time) } else { clearPresentation(time) }
     }
 
+    /// Sets the idle reference of a scheduler that has processed nothing yet: its owner's creation time, from which the first idle delay of
+    /// an agent that never had a request counts (Runtime.md §12, §4.7: before the first advance the processed time is the clock's time at
+    /// creation).
+    func startIdleReference(_ time: Double) { if !haveClock { idleSince = time } }
     public func pause(_ now: Double) {
         update(now)
         if !isPaused { isPaused = true; pausedAt = now; emit(now, "paused") }
@@ -692,4 +715,31 @@ public final class AnimationScheduler {
 
     /// Records emitted since the last drain.
     public func drainEvents() -> [AnimationEvent] { let result = events; events.removeAll(); return result }
+
+    /// The earliest logical time at which `update` has work that it has not processed yet, or nil (paused, or nothing scheduled): the end
+    /// of the frame being shown (the next transition of the request's animation, also on exit paths and returns), the end of the
+    /// sound-effect clips a finished animation waits for, the activity's next work while the request holds no animation, while a held
+    /// animation waits for its activity, or after an animation that waits for its activity, and the due time of the next idle request. A
+    /// value not later than `clockMs` is work that became due asynchronously (a provider or another agent finished after this scheduler
+    /// processed that time). Read-only: nothing changes (Runtime.md §4.7).
+    public func nextDue() -> Double? {
+        if isPaused { return nil }
+        var due: Double?
+        func least(_ t: Double?) { if let v = t, due == nil || v < due! { due = v } }
+        if active != 0 {
+            let activity = activePlan?.activity
+            let animationOver = !holding && !returning && animation >= 0 && frame >= animations[animation].frames.count
+            let waitsForActivity = activity != nil && activityBegun && !activityDone
+            // A deadline at or before the processed time is pending work (a request started by a call that did not run the pump: a
+            // cancellation or stop), unless the pump stopped there because the activity has not finished yet.
+            if deadline > clock || (!holding && !(animationOver && waitsForActivity)) { least(deadline) }
+            if waitsForActivity {
+                let heldAndWaiting = !holding && !returning && !released && activePlan!.holdUntilActivityDone && animation >= 0
+                    && frame < animations[animation].frames.count
+                if holding || animationOver || heldAndWaiting { least(activity!.nextDue()) }
+            }
+        } else if !queue.isEmpty { least(clock) } // a queued request starts at the processed time
+        else if let idleDue = idle?.due(idleSince: idleSince) { least(max(idleDue, max(idleSince, lastEmitted))) }
+        return due
+    }
 }

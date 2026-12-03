@@ -193,6 +193,7 @@ public final class CharacterAgent: @unchecked Sendable {
         scheduler.requestChanged = { [unowned self] record in self.onRequestChanged(record) }
         scheduler.prepareAnimation = { [unowned self] index in self.prepareForStart(index) }
         now = clock.nowMs
+        scheduler.startIdleReference(now) // idle counts from the agent's creation, not from time 0 (Runtime.md §12)
         updateFrame()
     }
 
@@ -356,19 +357,27 @@ public final class CharacterAgent: @unchecked Sendable {
         try checkText(content.text)
         return try speakCore(content.text, content, speak, .speech)
     }
+    /// Speaks recorded speech from encoded audio with a declared duration (extension R3, Runtime.md §16.5): the speech is timed by
+    /// `audio.durationMs` only (balloon, completion, the held Speaking animation, idle), the mouth follows the spelling approximation, and
+    /// the encoded audio goes to the speech output (`EncodedAudioSink`). A platform that cannot decode or play it changes nothing logical:
+    /// the speech is silent and one `speech-audio` runtime error is raised. Text over the limit is misuse (`InvalidArgumentError`).
+    @discardableResult public func speak(_ text: String, audio: EncodedAudio, options speak: SpeakOptions = SpeakOptions()) throws -> AgentRequest {
+        try checkText(text)
+        return try speakCore(text, nil, speak, .speech, encoded: audio)
+    }
     /// Shows `text` in a thought balloon (no audio, no lip-sync), paced by reading time.
     @discardableResult public func think(_ text: String, interrupt: Bool = false) throws -> AgentRequest {
         try checkText(text)
         return try speakCore(text, nil, SpeakOptions(interrupt: interrupt), .thought)
     }
-    private func speakCore(_ text: String, _ content: SpeechContent?, _ speak: SpeakOptions, _ kind: BalloonKind) throws -> AgentRequest {
+    private func speakCore(_ text: String, _ content: SpeechContent?, _ speak: SpeakOptions, _ kind: BalloonKind, encoded: EncodedAudio? = nil) throws -> AgentRequest {
         let requestKind: RequestKind = kind == .thought ? .think : .speak
         let units = Array(text.utf16)
         let name = (kind == .thought ? "Think: " : "Speak: ") + (units.count > 40 ? String(decoding: units[0..<40], as: UTF16.self) + "…" : text)
         return try submit(requestKind, name, interrupt: speak.interrupt) { h in
             let activity = SpeakActivity(agent: self, handle: h, text: text, kind: kind, content: content, showBalloon: speak.balloon ?? self.balloonEnabledValue,
-                                         pacing: self.options.balloon)
-            if kind == .speech && content == nil {
+                                         pacing: self.options.balloon, encoded: encoded)
+            if kind == .speech && content == nil && encoded == nil {
                 activity.startSynthesis(self.usesSpeech() ? self.provider : nil, voice: self.decide().voice, rate: self.speechRateValue)
             }
             let p = RequestPlan(kind: requestKind, name: name); p.tag = h; p.activity = activity; p.holdUntilActivityDone = true
@@ -405,6 +414,23 @@ public final class CharacterAgent: @unchecked Sendable {
         let name = "Wait #\(request.id) (\(request.agent?.name ?? "?"))"
         return try submit(.wait, name, interrupt: false, waitTarget: request) { h in
             let p = RequestPlan(kind: .wait, name: name); p.tag = h; p.activity = activity
+            return p
+        }
+    }
+
+    /// The longest timed wait (`wait(milliseconds:interrupt:)`), in milliseconds.
+    public static let maxWaitMs = 600_000
+    /// A timed Wait request (extension R1, Runtime.md §4.6): occupies this agent's queue for `milliseconds` from its start, then completes
+    /// (kind `.wait`, no animation). `wait(milliseconds: 0)` on an empty queue completes inside this call. Like every request it can be
+    /// cancelled, interrupted, stopped and paused; the agent does not idle while it waits.
+    /// - Parameters:
+    ///   - milliseconds: 0 … `maxWaitMs`; another value is misuse (the call throws `InvalidArgumentError` and submits nothing).
+    ///   - interrupt: cancel the running request and the queue first (Runtime.md §4.2).
+    @discardableResult public func wait(milliseconds: Int, interrupt: Bool = false) throws -> AgentRequest {
+        if milliseconds < 0 || milliseconds > Self.maxWaitMs { throw InvalidArgumentError("A timed wait lasts 0 to \(Self.maxWaitMs) ms.") }
+        let name = "Wait \(milliseconds) ms"
+        return try submit(.wait, name, interrupt: interrupt) { h in
+            let p = RequestPlan(kind: .wait, name: name); p.tag = h; p.activity = TimedWaitActivity(milliseconds: milliseconds)
             return p
         }
     }
@@ -498,6 +524,30 @@ public final class CharacterAgent: @unchecked Sendable {
         }
         if let handler { for e in batch { handler(e) } }
         return batch
+    }
+    /// The earliest logical time at which this agent has scheduled work that it has not processed, or nil when it has none (extension R2,
+    /// Runtime.md §4.7). Work is: the end of the frame being shown (also on exit paths, returns and held animations), the end of the
+    /// sound-effect clips a finished animation waits for, a request's activity (a movement's end, a timed wait's end, a speech word, mouth
+    /// change or end, a speech that is ready to start after its synthesis finished), the due time of the next idle request and the
+    /// balloon's hide time; and, at the processed time, the events and sound cues a call recorded that only `advance` delivers and starts.
+    /// A paused agent has only the last; a disposed agent has none.
+    ///
+    /// The *processed time* of an agent is the latest time it has been advanced to or that a call on it has read from its clock (a
+    /// submission, cancellation or pause processes the scheduler up to the clock's time). Every value is at least that time; it equals it
+    /// only when work became due without logical time passing (a call recorded events, a speech provider or another agent's request
+    /// finished after this agent processed that time), and `advance` at that time processes it. It is a read-only query: stepping a
+    /// manual clock only to these times produces exactly the events of stepping it in 1 ms steps.
+    public func nextDueTime() -> Double? {
+        locked {
+            if disposed { return nil }
+            if !pending.isEmpty || scheduler.pendingEventCount > 0 { return now } // undelivered events and unstarted sound cues
+            var due = scheduler.nextDue()
+            if !paused {
+                if let t = speech?.nextDue(), due == nil || t < due! { due = t }
+                if let t = balloonController.hideAt, due == nil || t < due! { due = t }
+            }
+            return due.map { max($0, now) }
+        }
     }
     private func nowTime() -> Double { let t = clock.nowMs; now = max(max(t, now), scheduler.clockMs); return now }
     var hostNow: Double { now }
@@ -603,6 +653,59 @@ public final class CharacterAgent: @unchecked Sendable {
         }
     }
     func stopSpeechAudio() { speechSink?.stop() }
+    /// Sends encoded speech audio to the speech output at the offset of the logical time (R3). `time` is the logical time of this start
+    /// (the speech start, or the resume time). Nothing here changes logical behavior: a problem only makes the speech silent and raises at
+    /// most one `speech-audio` runtime error per speech.
+    func playEncodedSpeech(_ speech: SpeakActivity, _ audio: EncodedAudio, start: Double, time: Double) {
+        if speech.duration <= 0 { return } // nothing to hear: a declared duration of 0 sends nothing and reports nothing
+        let problem: String?
+        if speechSink == nil { speechSink = (options.speechAudio ?? options.audio)?() }
+        let offset = max(0, now - start)
+        if let sink = speechSink {
+            if offset >= speech.duration { problem = "it would start \(Int(offset.rounded())) ms late, after the end of the speech; skipped" }
+            else if let output = sink as? EncodedAudioSink {
+                let playback = EncodedPlayback(agent: self, speech: speech)
+                sink.stop()
+                output.playEncoded(audio, offsetMs: offset, problem: playback.report)
+                problem = playback.endCall()
+                if problem == nil {
+                    speechAudioStatusValue = "Encoded \(audio.mediaType) speech audio sent to the output from \(Int(offset.rounded())) ms (declared \(audio.durationMs) ms)."
+                }
+            } else { problem = "the speech output cannot play encoded \(audio.mediaType) audio" }
+        } else { problem = "no speech audio output is configured (AgentOptions.speechAudio/audio)" }
+        if let problem { reportEncodedProblem(speech, time, problem) }
+    }
+    private func reportEncodedProblem(_ speech: SpeakActivity, _ time: Double, _ problem: String) {
+        speechAudioStatusValue = "Encoded speech audio not played: " + problem
+        if speech.audioProblemReported { return }
+        speech.audioProblemReported = true
+        raise(.runtimeError(source: "speech-audio", message: speechAudioStatusValue), time)
+    }
+    /// A problem the speech output reported after its play call returned (any thread): raised at the time this agent has processed, at
+    /// most once per speech, and only while that speech is presented.
+    fileprivate func reportEncodedProblemLater(_ speech: SpeakActivity, _ problem: String) {
+        locked { if !disposed && speech.isPresenting { reportEncodedProblem(speech, now, problem) } }
+    }
+    /// The problem callback of one encoded play call: a report during the call belongs to the call's logical time; a later one
+    /// (asynchronous decoding or playback) to the time processed when it arrives.
+    private final class EncodedPlayback: @unchecked Sendable {
+        // @unchecked: the mutable state is guarded by `sync`; the agent and speech are only used under the agent's lock.
+        private let sync = NSLock()
+        private weak var agent: CharacterAgent?
+        private let speech: SpeakActivity
+        private var inCall = true
+        private var immediate: String?
+        init(agent: CharacterAgent, speech: SpeakActivity) { self.agent = agent; self.speech = speech }
+        var report: @Sendable (String) -> Void { { [self] problem in self.receive(problem) } }
+        private func receive(_ problem: String) {
+            let text = problem.isEmpty ? "the speech output reported a problem" : problem
+            sync.lock()
+            if inCall { if immediate == nil { immediate = text }; sync.unlock(); return }
+            sync.unlock()
+            agent?.reportEncodedProblemLater(speech, text)
+        }
+        func endCall() -> String? { sync.lock(); defer { sync.unlock() }; inCall = false; return immediate }
+    }
     /// Stops the speech output now (an output-device loss; the speech request itself keeps its timing).
     public func stopSpeechOutput() { locked { stopSpeechAudio() } }
 

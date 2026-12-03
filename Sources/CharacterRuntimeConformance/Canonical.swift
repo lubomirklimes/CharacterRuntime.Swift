@@ -98,7 +98,8 @@ public enum Canonical {
         if case .list(let x) = expected, case .list(let y) = actual {
             for i in 0..<min(x.count, y.count) { if let d = firstDifference(x[i], y[i], "\(path)[\(i)]") { return d } }
             if x.count == y.count { return nil }
-            return x.count > y.count ? "\(path)[\(y.count)]: missing item (expected \(short(x[y.count])))" : "\(path)[\(x.count)]: unexpected item \(short(y[x.count]))"
+            return x.count > y.count ? "\(path)[\(y.count)]: missing item (expected \(short(x[y.count]))); \(x.count) expected, \(y.count) actual"
+                : "\(path)[\(x.count)]: unexpected item \(short(y[x.count])); \(x.count) expected, \(y.count) actual"
         }
         return serialize(expected) == serialize(actual) ? nil : "\(path): expected \(short(expected)), actual \(short(actual))"
     }
