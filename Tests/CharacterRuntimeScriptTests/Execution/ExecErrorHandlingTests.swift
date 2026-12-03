@@ -10,7 +10,7 @@ import Testing
     func unhandled_FailsExecution_WithStatementAndReport() throws
     {
         let body = Exec.outEvent + "Public Sub Main()\n    RaiseEvent Out(\"a\")\n    Dim X As Long\n    X = 1 \\ X\n    RaiseEvent Out(\"b\")\nEnd Sub\n"
-        var r = try Exec.eval(body)
+        let r = try Exec.eval(body)
         let id = try Exec.id(body, "X = 1 \\ X")
         #expect(r.status == "failed")
         #expect(r.error?.number == 11 && r.error?.statement == id)
@@ -31,7 +31,7 @@ import Testing
                 RaiseEvent Out(CStr(Err.number))
             End Sub
             """#
-        var r = try Exec.eval(body)
+        let r = try Exec.eval(body)
         #expect(r.isCompleted, "\(r.summary)")
         #expect(r.out == ["11 0", "0"])
         #expect(r.errors == [ev(11, try Exec.id(body, "X = 1 \\ 0"), true)])
@@ -41,7 +41,7 @@ import Testing
     func goToHandler_ResumeNextAfterCallInExpression() throws
     {
         // §12.4 example: the resumption statement is the call statement in the catching procedure; the target is not written
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim Ratio As Double
             Ratio = 7
             On Error GoTo Failed
@@ -65,7 +65,7 @@ import Testing
     @Test
     func resumeLabel_ContinuesAtLabel_AndClearsErr() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim Tries As Long
             On Error GoTo Retry
             Again:
@@ -85,7 +85,7 @@ import Testing
     func blockHeaderError_ResumesAfterWholeBlock() throws
     {
         // §12.2: an error in a block header makes the whole block the resumption statement
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim Z As Long
             On Error Resume Next
             If 1 \ Z = 0 Then
@@ -117,7 +117,7 @@ import Testing
     @Test
     func errorInsideHandler_PropagatesToCaller() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             On Error GoTo Outer
             Inner
             RaiseEvent Out("after inner")
@@ -144,7 +144,7 @@ import Testing
     @Test
     func propagation_InnermostEnabledHandlerCatches() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             On Error GoTo H
             A
             RaiseEvent Out("main continues " & CStr(Err.number))
@@ -176,7 +176,7 @@ import Testing
     func exitSub_ClearsErrOnlyWhenHandlerActive() throws
     {
         // decision F.9
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             ResumeNextLeavesErr
             RaiseEvent Out(CStr(Err.number))
             HandlerExit
@@ -210,7 +210,7 @@ import Testing
     @Test
     func onErrorStatements_ClearErr() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             On Error Resume Next
             Err.Raise 20001
             RaiseEvent Out(CStr(Err.number))
@@ -240,7 +240,7 @@ import Testing
     @Test
     func byRefWritesBeforeErrorRemain() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim V As Long
             On Error Resume Next
             WriteThenFail V
@@ -259,7 +259,7 @@ import Testing
     @Test
     func recursiveActivations_HaveOwnHandlerState() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             RaiseEvent Out(CStr(Level(3)))
             """#, #"""
             Function Level(ByVal N As Long) As Long
@@ -279,8 +279,8 @@ import Testing
     @Test
     func errorStatementIsInnermostStatement_CallStackInReport() throws
     {
-        var host = ExecTestHost()
-        var (_, e) = try Exec.start(#"""
+        let host = ExecTestHost()
+        let (_, e) = try Exec.start(#"""
             Public Sub Main()
                 Helper
             End Sub

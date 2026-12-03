@@ -183,7 +183,9 @@ func analyze(_ s: ArraySlice<Float>, rate: Double) -> (peak: Float, hz: Double) 
         // Decoding throws (or yields no frames): never a trap.
         let decoded = try? AudioBuffers.buffer(audio)
         #expect(decoded == nil || decoded!.frameLength == 0 || analyze(decoded!).peak.isFinite)
-        let sink = AVAudioSink(), log = ProblemLog()
+        let offline = try OfflineOutput(), log = ProblemLog()
+        let sink = AVAudioSink(output: offline.output)
+        defer { offline.close() }
         sink.playEncoded(audio, offsetMs: 0, problem: log.report)
         if decoded == nil {
             #expect(log.messages.count == 1 && log.messages[0].contains("could not be decoded"), "\(name): \(log.messages)")
@@ -233,12 +235,15 @@ func analyze(_ s: ArraySlice<Float>, rate: Double) -> (peak: Float, hz: Double) 
         let sink = AVAudioSink(output: offline.output)
         defer { sink.close(); offline.close() }
         sink.playEncoded(try Self.tone(40, declared: 1000), offsetMs: 0, problem: log.report)
-        try offline.render(4096)
-        sink.playEncoded(try Self.tone(12, declared: 300), offsetMs: 0, problem: log.report) // the first segment is stopped, unfinished
+        try offline.render(4096) // 4,096 of 46,080 frames: unfinished
+        // Replacing it stops the player node, which delivers the first segment's completion inside stop(): a stale callback by the time
+        // playEncoded returns, which must not count.
+        sink.playEncoded(try Self.tone(12, declared: 300), offsetMs: 0, problem: log.report)
+        #expect(sink.completedClips == 0, "a stale completion counted; status: \(sink.status)")
         try offline.render(Self.segmentFrames + 4096)
-        #expect(OfflineOutput.completion(sink), "status: \(sink.status)")
-        Thread.sleep(forTimeInterval: 0.05) // a stale completion of the first segment would arrive by now
-        #expect(sink.completedClips == 1 && log.messages.isEmpty, "\(sink.completedClips) completions; problems: \(log.messages)")
+        #expect(OfflineOutput.completion(sink), "no completion after \(offline.rendered) rendered frames; status: \(sink.status)")
+        #expect(sink.completedClips == 1, "\(sink.completedClips) completions")
+        #expect(log.messages.isEmpty, "problems: \(log.messages)")
     }
     /// Real-time playback on the machine's output device, when there is one that plays in real time. Whether the device's render clock
     /// runs is detected explicitly (a host without audio hardware, or a virtual device that does not render, has none); the rendering
@@ -286,7 +291,8 @@ func analyze(_ s: ArraySlice<Float>, rate: Double) -> (peak: Float, hz: Double) 
         let sink = AVAudioSink(output: output), log = ProblemLog()
         output.close()
         sink.playEncoded(try Self.tone(4, declared: 100), offsetMs: 0, problem: log.report)
-        #expect(log.messages.count == 1 && log.messages[0].contains("audio output failed"))
+        #expect(log.messages.count == 1, "problems: \(log.messages)")
+        #expect(log.messages.first?.contains("audio output failed") == true, "problems: \(log.messages)")
         #expect(!sink.isPlayingNow)
         sink.close()
         let closed = ProblemLog()
@@ -294,29 +300,38 @@ func analyze(_ s: ArraySlice<Float>, rate: Double) -> (peak: Float, hz: Double) 
         #expect(closed.messages == ["the audio output was closed"])
     }
     @Test func anOffsetPastTheDecodedAudioPlaysNothingAndIsNoProblem() throws {
-        let sink = AVAudioSink(), log = ProblemLog()
+        let offline = try OfflineOutput(), log = ProblemLog()
+        let sink = AVAudioSink(output: offline.output)
+        defer { sink.close(); offline.close() }
         sink.playEncoded(try Self.tone(4, declared: 2000), offsetMs: 1500, problem: log.report) // ≈ 104 ms decoded
-        #expect(log.messages.isEmpty && sink.status.hasPrefix("Skipped") && !sink.isPlayingNow)
-        sink.close()
+        #expect(log.messages.isEmpty, "problems: \(log.messages)")
+        #expect(sink.status.hasPrefix("Skipped"), "status: \(sink.status)")
+        #expect(!sink.isPlayingNow)
     }
 
-    /// An agent whose speech output is the real adapter, on a manual clock.
+    /// An agent whose speech output is the real adapter on an offline output. Logical time (the manual clock), the audio rendered
+    /// (`render`) and therefore when the player node's completion can arrive are all under the test's control; no output device is used.
     final class Rig {
         let clock = ManualClock()
         let host: AgentHost
         let agent: CharacterAgent
+        let offline: OfflineOutput
         let sink: AVAudioSink
-        /// An agent on the machine's output (`AVAudioSink()`), or on `output` (an offline output for deterministic rendering).
-        init(output: AudioEngineOutput? = nil) throws {
-            sink = output.map { AVAudioSink(output: $0) } ?? AVAudioSink()
+        init() throws {
+            offline = try OfflineOutput()
+            sink = AVAudioSink(output: offline.output)
             host = AgentHost(clock: clock)
             var o = AgentOptions(); o.initialVisibility = .visible; o.idle = IdleOptions(enabled: false)
             let s = sink; o.speechAudio = { s }
             agent = try host.load(bytes: SyntheticAcs.runtime().build(), sourceName: "a", options: o)
             agent.balloonEnabled = true
         }
-        var engineAvailable: Bool { sink.status.hasPrefix("Playing encoded") }
+        /// The adapter started the encoded audio (decoded, engine started, segment scheduled).
+        var started: Bool { sink.status.hasPrefix("Playing encoded") }
         func step(to t: Double) -> [AgentEvent] { clock.set(t); return host.advance() }
+        /// Renders `ms` milliseconds of audio (44.1 kHz frames).
+        func render(ms: Double) throws { try offline.render(Int(ms * OfflineOutput.rate / 1000)) }
+        func dispose() { host.dispose(); sink.close(); offline.close() }
         static func errors(_ events: [AgentEvent]) -> [Double] {
             events.compactMap { if case .runtimeError("speech-audio", _) = $0.kind { return $0.timeMs }; return nil }
         }
@@ -325,154 +340,197 @@ func analyze(_ s: ArraySlice<Float>, rate: Double) -> (peak: Float, hz: Double) 
             let errors = events.compactMap { e -> String? in
                 if case .runtimeError("speech-audio", let message) = e.kind { return "at \(e.timeMs) ms: \(message)" }; return nil
             }
-            return "speech-audio errors \(errors); logical time \(clock.nowMs) ms; sink: \(sink.status); \(sink.completedClips) completed; " +
-                "playing \(sink.isPlayingNow); configuration changes \(sink.engineOutput.configurationChanges)"
+            return "speech-audio errors \(errors); logical time \(clock.nowMs) ms; rendered \(offline.rendered) frames; sink: \(sink.status); " +
+                "\(sink.completedClips) completed; playing \(sink.isPlayingNow); configuration changes \(sink.engineOutput.configurationChanges)"
         }
         static func speechEnd(_ events: [AgentEvent]) -> Double? {
             events.first { if case .speechEnded = $0.kind { return true }; return false }?.timeMs
         }
     }
 
-    @Test func declaredDurationTimesTheSpeechWhetherTheDecodedAudioIsShorterOrLonger() throws {
-        for (frames, declared) in [(12, 1500), (40, 400)] { // ≈ 313 ms decoded for 1,500 declared; ≈ 1,045 ms decoded for 400 declared
-            let rig = try Rig()
-            let speak = try rig.agent.speak("Hello there", audio: try Self.tone(frames, declared: declared))
-            var events = rig.host.advance()
-            let available = rig.engineAvailable
-            #expect(available == rig.sink.isPlayingNow)
-            if !available { #expect(Rig.errors(events) == [0]); if Self.deviceRequired { Issue.record("No audio output: \(rig.sink.status)") } }
-            events += rig.step(to: Double(declared) - 1)
-            #expect(!speak.isTerminal)
-            events += rig.step(to: Double(declared) + 100)
-            #expect(Rig.speechEnd(events) == Double(declared) && speak.status == .completed)
-            #expect(!rig.sink.isPlayingNow) // longer decoded audio is cut at the declared end
-            #expect(Rig.errors(events).count == (available ? 0 : 1))
-            rig.host.dispose()
+    @Test(arguments: [(12, 1500), (40, 400)]) // ≈ 313 ms decoded for 1,500 declared; ≈ 1,045 ms decoded for 400 declared
+    func declaredDurationTimesTheSpeechWhetherTheDecodedAudioIsShorterOrLonger(_ frames: Int, _ declared: Int) throws {
+        let rig = try Rig()
+        defer { rig.dispose() }
+        let speak = try rig.agent.speak("Hello there", audio: try Self.tone(frames, declared: declared))
+        var events = rig.host.advance()
+        try #require(rig.started, "\(rig.describe(events))")
+        #expect(rig.sink.isPlayingNow)
+        let decoded = frames * SyntheticMp3.samplesPerFrame
+        let shorter = decoded < declared * 441 / 10
+        if shorter {
+            try rig.offline.render(decoded + 4096) // all of the decoded audio, long before the logical end
+            #expect(OfflineOutput.completion(rig.sink), "\(rig.describe(events))")
+        } else {
+            try rig.render(ms: Double(declared) - 50) // the decoded audio is still playing at the logical end
+            #expect(rig.sink.completedClips == 0, "\(rig.describe(events))")
         }
+        events += rig.step(to: Double(declared) - 1)
+        #expect(!speak.isTerminal)
+        events += rig.step(to: Double(declared) + 100)
+        #expect(Rig.speechEnd(events) == Double(declared), "\(rig.describe(events))")
+        #expect(speak.status == .completed)
+        #expect(!rig.sink.isPlayingNow) // longer decoded audio is cut at the declared end
+        #expect(rig.sink.completedClips == (shorter ? 1 : 0), "the cut segment must not complete: \(rig.describe(events))")
+        #expect(Rig.errors(events).isEmpty, "\(rig.describe(events))")
+    }
+    @Test func anOutputThatCannotStartIsOneErrorAndTheSameTiming() throws {
+        let rig = try Rig()
+        defer { rig.dispose() }
+        rig.offline.output.close() // the engine cannot start
+        let speak = try rig.agent.speak("Hello there", audio: try Self.tone(40, declared: 800))
+        var events = rig.host.advance()
+        #expect(!rig.started && !rig.sink.isPlayingNow, "\(rig.describe(events))")
+        events += rig.step(to: 900)
+        #expect(Rig.errors(events) == [0], "\(rig.describe(events))")
+        #expect(Rig.speechEnd(events) == 800, "\(rig.describe(events))")
+        #expect(speak.status == .completed)
+        #expect(rig.agent.speechAudioStatus.contains("audio output failed"), "\(rig.agent.speechAudioStatus)")
     }
     @Test func pauseStopsTheAdapterAndResumeRestartsItAtTheLogicalOffset() throws {
         let rig = try Rig()
+        defer { rig.dispose() }
         let speak = try rig.agent.speak("Hello there", audio: try Self.tone(40, declared: 1000))
-        rig.host.advance()
-        let available = rig.engineAvailable
-        _ = rig.step(to: 300)
+        var events = rig.host.advance()
+        try #require(rig.started, "\(rig.describe(events))")
+        try rig.render(ms: 300)
+        events += rig.step(to: 300)
         rig.agent.pause()
         #expect(!rig.sink.isPlayingNow)
-        _ = rig.step(to: 900)
+        events += rig.step(to: 900)
         rig.agent.resume()
-        if available {
-            #expect(rig.sink.isPlayingNow && rig.sink.status.hasSuffix("from 300 ms."), "\(rig.sink.status)")
-        }
-        let events = rig.step(to: 1700)
-        #expect(Rig.speechEnd(events) == 1600 && speak.status == .completed && !rig.sink.isPlayingNow)
-        rig.host.dispose()
+        #expect(rig.sink.isPlayingNow, "\(rig.describe(events))")
+        #expect(rig.sink.status.hasSuffix("from 300 ms."), "\(rig.sink.status)")
+        #expect(rig.sink.completedClips == 0, "the paused segment must not complete: \(rig.describe(events))")
+        try rig.render(ms: 500)
+        events += rig.step(to: 1700)
+        #expect(Rig.speechEnd(events) == 1600, "\(rig.describe(events))")
+        #expect(speak.status == .completed)
+        #expect(!rig.sink.isPlayingNow)
+        #expect(Rig.errors(events).isEmpty, "\(rig.describe(events))")
     }
     @Test func cancellationStopsTheAdapter() throws {
         let rig = try Rig()
+        defer { rig.dispose() }
         let speak = try rig.agent.speak("Hello there", audio: try Self.tone(40, declared: 1000))
-        rig.host.advance()
+        let events = rig.host.advance()
+        try #require(rig.started, "\(rig.describe(events))")
+        try rig.render(ms: 200)
         _ = rig.step(to: 200)
         speak.cancel()
-        #expect(!rig.sink.isPlayingNow && speak.reason == .cancelledByCaller && speak.endedAtMs == 200)
-        rig.host.dispose()
+        #expect(!rig.sink.isPlayingNow)
+        #expect(speak.reason == .cancelledByCaller && speak.endedAtMs == 200)
+        #expect(rig.sink.completedClips == 0, "the cancelled segment must not complete: \(rig.describe(events))")
     }
     @Test func aLateStartPlaysFromTheLogicalOffsetOrIsSkipped() throws {
         // The speech waits for Greet (300 ms); the host advances only later.
         let late = try Rig()
+        defer { late.dispose() }
         try late.agent.play("Greet")
         try late.agent.speak("Hello there", audio: try Self.tone(40, declared: 1000))
-        _ = late.step(to: 700) // the speech started at 300: the audio starts 400 ms in
-        if late.engineAvailable { #expect(late.sink.status.hasSuffix("from 400 ms."), "\(late.sink.status)") }
-        late.host.dispose()
+        let lateEvents = late.step(to: 700) // the speech started at 300: the audio starts 400 ms in
+        #expect(late.sink.status.hasSuffix("from 400 ms."), "\(late.describe(lateEvents))")
+        #expect(Rig.errors(lateEvents).isEmpty, "\(late.describe(lateEvents))")
         let skipped = try Rig()
+        defer { skipped.dispose() }
         try skipped.agent.play("Greet")
         try skipped.agent.speak("Hello there", audio: try Self.tone(40, declared: 1000))
         let events = skipped.step(to: 1500) // after the end of the speech: nothing is sent
-        #expect(Rig.errors(events) == [300] && Rig.speechEnd(events) == 1300 && !skipped.sink.isPlayingNow)
+        #expect(Rig.errors(events) == [300], "\(skipped.describe(events))")
+        #expect(Rig.speechEnd(events) == 1300, "\(skipped.describe(events))")
+        #expect(!skipped.sink.isPlayingNow)
         #expect(skipped.sink.status == "Idle.")
-        skipped.host.dispose()
     }
     @Test func malformedAudioMakesTheSpeechSilentWithOneErrorAndTheSameTiming() throws {
         let rig = try Rig()
+        defer { rig.dispose() }
         let audio = try EncodedAudio(data: Array("definitely not mpeg".utf8), mediaType: EncodedAudio.mpeg, durationMs: 800)
         let speak = try rig.agent.speak("Hello there", audio: audio)
         var events = rig.host.advance()
         events += rig.step(to: 300); rig.agent.pause(); events += rig.step(to: 500); rig.agent.resume() // handed over again on resume
         events += rig.step(to: 1200)
-        #expect(Rig.errors(events) == [0] && Rig.speechEnd(events) == 1000 && speak.status == .completed)
-        #expect(rig.agent.speechAudioStatus.contains("could not be decoded"))
-        rig.host.dispose()
+        #expect(Rig.errors(events) == [0], "\(rig.describe(events))")
+        #expect(Rig.speechEnd(events) == 1000, "\(rig.describe(events))")
+        #expect(speak.status == .completed)
+        #expect(rig.agent.speechAudioStatus.contains("could not be decoded"), "\(rig.agent.speechAudioStatus)")
     }
     @Test func anOutputLostDuringPlaybackIsReportedLaterAtTheProcessedTime() throws {
         let rig = try Rig()
-        try rig.agent.speak("Hello there", audio: try Self.tone(40, declared: 1000))
+        defer { rig.dispose() }
+        try rig.agent.speak("Hello there", audio: try Self.tone(40, declared: 1000)) // ≈ 1,045 ms decoded
         var events = rig.host.advance()
-        guard rig.engineAvailable else { rig.host.dispose(); return } // nothing plays: nothing to lose
+        try #require(rig.started, "\(rig.describe(events))")
+        try rig.render(ms: 250) // 250 of ≈ 1,045 ms rendered: the decoded audio is still playing
         events += rig.step(to: 250)
+        try #require(rig.sink.completedClips == 0 && rig.sink.isPlayingNow, "\(rig.describe(events))")
         // The system stops the engine when the output configuration changes (a device lost); the notification arrives on another thread.
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {
             NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: rig.sink.engineOutput.engine); done.signal()
         }
         done.wait()
-        #expect(rig.agent.nextDueTime() == 250) // the error waits for the next advance
+        #expect(rig.sink.engineOutput.configurationChanges == 1)
+        #expect(rig.agent.nextDueTime() == 250, "the error waits for the next advance: \(rig.describe(events))")
         events += rig.step(to: 1100)
-        #expect(Rig.errors(events) == [250] && Rig.speechEnd(events) == 1000)
-        rig.host.dispose()
+        #expect(Rig.errors(events) == [250], "\(rig.describe(events))")
+        #expect(Rig.speechEnd(events) == 1000, "\(rig.describe(events))")
     }
     @Test func anOutputChangeAfterTheDecodedAudioFinishedIsNoProblem() throws {
-        let offline = try OfflineOutput()
-        let rig = try Rig(output: offline.output)
-        defer { rig.host.dispose(); offline.close() }
+        let rig = try Rig()
+        defer { rig.dispose() }
         try rig.agent.speak("Hello there", audio: try Self.tone(12, declared: 3000)) // ≈ 313 ms decoded, 3,000 ms declared
         var events = rig.host.advance()
-        try #require(rig.engineAvailable, "\(rig.describe(events))")
-        try offline.render(Self.segmentFrames + 4096) // the whole decoded segment was rendered
-        #expect(OfflineOutput.completion(rig.sink), "after \(offline.rendered) rendered frames: \(rig.describe(events))")
+        try #require(rig.started, "\(rig.describe(events))")
+        try rig.offline.render(Self.segmentFrames + 4096) // the whole decoded segment was rendered
+        #expect(OfflineOutput.completion(rig.sink), "\(rig.describe(events))")
         events += rig.step(to: 1000)
         NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: rig.sink.engineOutput.engine)
+        #expect(rig.sink.engineOutput.configurationChanges == 1)
         events += rig.step(to: 3100)
-        #expect(Rig.errors(events).isEmpty, "\(rig.describe(events)); decoded \(Self.segmentFrames) frames, rendered \(offline.rendered)")
+        #expect(Rig.errors(events).isEmpty, "\(rig.describe(events))")
         #expect(Rig.speechEnd(events) == 3000, "\(rig.describe(events))")
     }
     @Test func anOutputChangeWhileTheDecodedAudioIsStillPlayingIsOneErrorAtTheProcessedTime() throws {
-        let offline = try OfflineOutput()
-        let rig = try Rig(output: offline.output)
-        defer { rig.host.dispose(); offline.close() }
+        let rig = try Rig()
+        defer { rig.dispose() }
         try rig.agent.speak("Hello there", audio: try Self.tone(12, declared: 3000))
         var events = rig.host.advance()
-        try #require(rig.engineAvailable, "\(rig.describe(events))")
-        try offline.render(Self.segmentFrames / 2) // half of the decoded segment
+        try #require(rig.started, "\(rig.describe(events))")
+        try rig.offline.render(Self.segmentFrames / 2) // half of the decoded segment
         events += rig.step(to: 150)
+        try #require(rig.sink.completedClips == 0, "\(rig.describe(events))")
         NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: rig.sink.engineOutput.engine)
-        #expect(rig.sink.completedClips == 0)
         events += rig.step(to: 3100)
         #expect(Rig.errors(events) == [150], "\(rig.describe(events))")
         #expect(Rig.speechEnd(events) == 3000, "\(rig.describe(events))")
     }
     @Test func aDeviceLossReportedByTheHostBeforeStoppingIsOneError() throws {
         let rig = try Rig()
+        defer { rig.dispose() }
         try rig.agent.speak("Hello there", audio: try Self.tone(40, declared: 1000))
         var events = rig.host.advance()
-        guard rig.engineAvailable else { rig.host.dispose(); return }
+        try #require(rig.started, "\(rig.describe(events))")
+        try rig.render(ms: 200)
         events += rig.step(to: 200)
+        try #require(rig.sink.completedClips == 0, "\(rig.describe(events))")
         // What CharacterHost does on an iOS route loss: report, then stop the voices; the engine's own notification may follow.
         rig.sink.engineOutput.reportOutputProblem("the audio output device was lost")
         rig.agent.stopSpeechOutput()
         NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: rig.sink.engineOutput.engine)
         rig.sink.engineOutput.reportOutputProblem("the audio output device was lost")
         events += rig.step(to: 1100)
-        #expect(Rig.errors(events) == [200] && Rig.speechEnd(events) == 1000)
-        #expect(rig.agent.speechAudioStatus.contains("device was lost"))
-        rig.host.dispose()
+        #expect(Rig.errors(events) == [200], "\(rig.describe(events))")
+        #expect(Rig.speechEnd(events) == 1000, "\(rig.describe(events))")
+        #expect(rig.agent.speechAudioStatus.contains("device was lost"), "\(rig.agent.speechAudioStatus)")
     }
     @Test func reportingAnOutputProblemWithNothingPlayingReportsNothing() throws {
         let rig = try Rig()
+        defer { rig.dispose() }
         rig.sink.engineOutput.reportOutputProblem("lost")
         try rig.agent.speak("Hi", audio: try EncodedAudio(data: Array("bad".utf8), mediaType: EncodedAudio.mpeg, durationMs: 300))
         let events = rig.host.advance() + rig.step(to: 400)
         rig.sink.engineOutput.reportOutputProblem("lost")
-        #expect(Rig.errors(events) == [0] && Rig.errors(rig.step(to: 500)).isEmpty) // only the decoding problem
-        rig.host.dispose()
+        #expect(Rig.errors(events) == [0], "only the decoding problem: \(rig.describe(events))")
+        #expect(Rig.errors(rig.step(to: 500)).isEmpty)
     }
 }

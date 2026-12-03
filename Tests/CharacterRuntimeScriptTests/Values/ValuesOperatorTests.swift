@@ -72,7 +72,7 @@ fileprivate func error(_ n: Int32, _ sourceLocation: SourceLocation = #_sourceLo
         error(6) { try A(.divide, D(1e300), D(1e-300)) }
         error(6) { try A(.multiply, S(3e38), S(2)) }
         error(6) { try A(.divide, S(1), S(.leastNonzeroMagnitude)) }
-        same(D(4.9406564584124654E-324)) { try A(.divide, D(.leastNonzeroMagnitude), D(1.5)) }   // rounds to the smallest subnormal
+        same(D(Double.leastNonzeroMagnitude)) { try A(.divide, D(.leastNonzeroMagnitude), D(1.5)) }   // rounds to the smallest subnormal
         same(D(0)) { try A(.multiply, D(1e-200), D(1e-200)) }
         same(D(-0.0)) { try A(.multiply, D(-1e-200), D(1e-200)) }
         same(S(0)) { try A(.multiply, S(1e-30), S(1e-30)) }
@@ -154,7 +154,7 @@ fileprivate func error(_ n: Int32, _ sourceLocation: SourceLocation = #_sourceLo
         same(D(-0.125)) { try P(-2, -3) }
         same(D(1024)) { try P(2, 10) }
         same(D(1E+15)) { try P(10, 15) }
-        same(D(4.9406564584124654E-324)) { try P(2, -1074) }
+        same(D(Double.leastNonzeroMagnitude)) { try P(2, -1074) }
         same(D(0)) { try P(2, -1076) }                                    // underflow: no error
         error(6) { try P(2, 1024) }
         error(6) { try P(-10, 309) }
@@ -171,7 +171,7 @@ fileprivate func error(_ n: Int32, _ sourceLocation: SourceLocation = #_sourceLo
         same(L(-Int32.max)) { try ScriptOperators.negate(L(Int32.max)) }
         same(S(-0.0)) { try ScriptOperators.negate(S(0)) }
         same(D(-0.0)) { try ScriptOperators.negate(D(0)) }
-        same(D(5e-324)) { try ScriptOperators.negate(D(-5e-324)) }
+        same(D(Double.leastNonzeroMagnitude)) { try ScriptOperators.negate(D(-Double.leastNonzeroMagnitude)) }
         VK.contract { try ScriptOperators.negate(B(1)) }                  // the binder widens Byte to Integer
     }
 

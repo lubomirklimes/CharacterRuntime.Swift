@@ -13,7 +13,7 @@ import Testing
     func reDimInLoop_Fails1050Promptly_Uncatchable() throws
     {
         let watch = ContinuousClock.now
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             On Error Resume Next
             Dim a() As Long, i As Long
             For i = 1 To 50000
@@ -40,7 +40,7 @@ import Testing
     func arrayCopyAndErase_CountUnits() throws
     {
         let watch = ContinuousClock.now
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim a() As Long, b() As Long, i As Long
             ReDim a(499000)
             For i = 1 To 100000
@@ -56,7 +56,7 @@ import Testing
     func longStringOperations_CountUnits() throws
     {
         let watch = ContinuousClock.now
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim s As String, t As String, i As Long, n As Long
             s = String$(60000, "x")
             For i = 1 To 1000000
@@ -82,7 +82,7 @@ import Testing
     func recordCopiesAndFrames_CountUnits() throws
     {
         let watch = ContinuousClock.now
-        var r = try Exec.eval(Exec.outEvent + #"""
+        let r = try Exec.eval(Exec.outEvent + #"""
             Type Big
                 A(1 To 200000) As Long
             End Type
@@ -105,8 +105,8 @@ import Testing
     @Test
     func perTimeLimit_FailsOnlyThatExecution() throws
     {
-        var host = ExecTestHost()
-        var instance = try Exec.instance(Exec.outEvent + #"""
+        let host = ExecTestHost()
+        let instance = try Exec.instance(Exec.outEvent + #"""
             Public Sub Spin()
                 Do
                 Loop
@@ -123,7 +123,7 @@ import Testing
         try host.advance(instance, 0)
         let spin = instance.run("Spin").execution
         #expect(spin == nil);   // one active execution per instance (§3.3): run Spin in a second instance instead
-        var other = try Exec.instance(Exec.outEvent + "Public Sub Spin()\n    Do\n    Loop\nEnd Sub\n", host)
+        let other = try Exec.instance(Exec.outEvent + "Public Sub Spin()\n    Do\n    Loop\nEnd Sub\n", host)
         let spinning = other.run("Spin").execution!
         other.budget = instance.budget;   // shared, as the script host shares it
         try host.advanceFully(other, 0)

@@ -37,7 +37,7 @@ fileprivate func error(_ n: Int32, _ sourceLocation: SourceLocation = #_sourceLo
         error(6) { try N(D(-1e300), .long) }
         error(6) { try N(D(-1.7976931348623157E308), .byte) }
         error(6) { try N(S(.greatestFiniteMagnitude), .long) }
-        same(L(0)) { try N(D(5e-324), .long) }
+        same(L(0)) { try N(D(Double.leastNonzeroMagnitude), .long) }
         same(I(2)) { try N(S(2.5), .integer) }
         same(B(255)) { try N(I(255), .byte) }
         error(6) { try N(I(256), .byte) }
@@ -123,7 +123,7 @@ fileprivate func error(_ n: Int32, _ sourceLocation: SourceLocation = #_sourceLo
         error(13) { try X(T("TRUE\n"), .boolean) }
         error(6) { try X(T("1e999"), .boolean) }
         same(Bool_(false)) { try X(D(-0.0), .boolean) }
-        same(Bool_(true)) { try X(D(5e-324), .boolean) }
+        same(Bool_(true)) { try X(D(Double.leastNonzeroMagnitude), .boolean) }
         same(Bool_(true)) { try X(B(1), .boolean) }
         same(Bool_(false)) { try X(S(0), .boolean) }
         same(Bool_(true)) { try X(Bool_(true), .boolean) }

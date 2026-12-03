@@ -19,7 +19,7 @@ import Testing
     @Test
     func m1_EntryOptionalScalarDefault() throws
     {
-        var r = try Exec.eval(Exec.outEvent + "Public Sub Main(Optional ByVal n As Long = 3)\n    RaiseEvent Out(\"n=\" & n)\nEnd Sub\n")
+        let r = try Exec.eval(Exec.outEvent + "Public Sub Main(Optional ByVal n As Long = 3)\n    RaiseEvent Out(\"n=\" & n)\nEnd Sub\n")
         #expect(r.isCompleted, "\(r.summary)")
         #expect(r.out == ["n=3"])
     }
@@ -27,7 +27,7 @@ import Testing
     @Test
     func m2_LoweredStringLength_AppliesToLiteralsAndFoldedConstants() throws
     {
-        var limits = Exec.limits { $0.maxStringLength = 5 }
+        let limits = Exec.limits { $0.maxStringLength = 5 }
         var r = try Exec.evalMain("Dim S As String\nOn Error Resume Next\nS = \"abc\" & \"def\"\nRaiseEvent Out(CStr(Err.number) & \"|\" & S)", limits: limits)
         #expect(r.isCompleted, "\(r.summary)")
         #expect(r.out == ["14|"])
@@ -41,7 +41,7 @@ import Testing
     @Test
     func m3_TrailingColonAllowed_LeadingColonUnexpected() throws
     {
-        var r = try Exec.evalMain("Dim X As Long\nX = 1:\nRaiseEvent Out(CStr(X)):")
+        let r = try Exec.evalMain("Dim X As Long\nX = 1:\nRaiseEvent Out(CStr(X)):")
         #expect(r.isCompleted, "\(r.summary)")
         #expect(r.out == ["1"])
     }
@@ -49,7 +49,7 @@ import Testing
     @Test
     func m6_LocksStayHeldWhileHandlerRuns_HandlerErrorPropagates() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             ReDim A(1 To 3)
             On Error Resume Next
             Work
@@ -81,7 +81,7 @@ import Testing
     @Test
     func m7_BranchStartsWithClearedErr() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             On Error Resume Next
             Err.Raise 20001
             Parallel
@@ -99,7 +99,7 @@ import Testing
     @Test
     func m8_ArrayAssignmentToFixedArrayParameter_IsError10() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim F(1 To 2) As Long
             F(1) = 7
             On Error Resume Next

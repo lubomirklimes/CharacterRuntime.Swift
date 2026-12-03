@@ -10,7 +10,7 @@ import Testing
     func swap_ByRefDefault_AndParenthesizedArgumentIsTemporary() throws
     {
         // §7.4 example
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim X As Integer, Y As Integer
             X = 1: Y = 2
             Swap X, Y
@@ -30,7 +30,7 @@ import Testing
     @Test
     func byVal_IsLocalCopy_AndAliasingSeesWritesAtOnce() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim A As Long
             A = 5
             Twice A
@@ -61,7 +61,7 @@ import Testing
     @Test
     func elementAndFieldByRef_PassLocations() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim A(2) As Long
             Dim P As Point
             Bump A(1)
@@ -84,7 +84,7 @@ import Testing
     @Test
     func byRefParameterPassesItsLocationOn() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim V As Long
             Outer V
             RaiseEvent Out(CStr(V))
@@ -103,8 +103,8 @@ import Testing
     @Test
     func objectByRef_SetNothingClearsCaller() throws
     {
-        var host = ExecTestHost()
-        var (_, e) = try Exec.start(Exec.outEvent + #"""
+        let host = ExecTestHost()
+        let (_, e) = try Exec.start(Exec.outEvent + #"""
             Dim C As Character
             Public Sub Main()
                 Set C = LoadCharacter("owl")
@@ -127,7 +127,7 @@ import Testing
     @Test
     func optionalDefaults_AndNamedArguments() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Show 1
             Show 1, 2
             Show C:=5, A:=3
@@ -152,7 +152,7 @@ import Testing
     @Test
     func namedArguments_EvaluatedInWrittenOrder() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Two B:=Track(2), A:=Track(1)
             RaiseEvent Out(Trail)
             """#, #"""
@@ -171,7 +171,7 @@ import Testing
     @Test
     func functions_ResultStartsAtDefault_RecursionAndRecords() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             RaiseEvent Out(CStr(Fact(10)) & " " & CStr(Zero()) & "|" & Blank() & "|")
             Dim P As Point
             P = MakePoint(3, 4)
@@ -204,7 +204,7 @@ import Testing
     @Test
     func static_KeepsValueBetweenCalls_ExitSubAndExitFunction() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Counter
             Counter
             Counter
@@ -253,7 +253,7 @@ import Testing
     @Test
     func infiniteRecursion_IsError28_AndCatchable() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             On Error Resume Next
             Forever 1
             RaiseEvent Out(CStr(Err.number) & " " & CStr(Deepest))
@@ -301,7 +301,7 @@ import Testing
                 RaiseEvent Out(CStr(N))
             End Sub
             """#
-        var r = try Exec.eval(body, arguments: [ScriptValue.long(1)])
+        let r = try Exec.eval(body, arguments: [ScriptValue.long(1)])
         #expect(r.isCompleted, "\(r.summary)")
         #expect(r.out == ["2"])
     }

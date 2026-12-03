@@ -10,7 +10,7 @@ import Testing
     func conformanceExample_RoundingAndMod() throws
     {
         // CF §13.4 example
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim N As Long
             N = 2.5
             RaiseEvent Out(CStr(N) & " " & CStr(3.5 \ 1) & " " & CStr(-7 Mod 3) & " " & Str$(5) & " " & CStr(-2 ^ 2))
@@ -24,7 +24,7 @@ import Testing
     @Test
     func ifElseIfElse_TakesFirstTrueClause() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim I As Integer
             For I = 1 To 4
                 If I = 1 Then
@@ -46,7 +46,7 @@ import Testing
     @Test
     func selectCase_ValuesRangesIsAndElse() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim I As Long
             For I = 0 To 7
                 Select Case I
@@ -71,7 +71,7 @@ import Testing
     func selectCase_SelectorEvaluatedOnceAndItemsUntilMatch() throws
     {
         // §7.2: e evaluated once, items in order until one matches
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Select Case Count()
                 Case Count(), Count()
                     RaiseEvent Out("matched")
@@ -88,7 +88,7 @@ import Testing
     @Test
     func for_FinalValueIsFirstFailingValue_AndNegativeStep() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim I As Integer
             Dim S As String
             For I = 10 To 1 Step -3
@@ -107,7 +107,7 @@ import Testing
     @Test
     func for_BoundsEvaluatedOnceInOrder() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim I As Long
             Dim Count As Long
             For I = Track(1) To Track(3) Step Track(1)
@@ -141,7 +141,7 @@ import Testing
     @Test
     func doLoops_AllForms() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim I As Long
             Do While I < 3
                 I = I + 1
@@ -176,7 +176,7 @@ import Testing
     @Test
     func exitFor_LeavesInnermostLoop() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim I As Long, J As Long, S As String
             For I = 1 To 3
                 For J = 1 To 3
@@ -193,7 +193,7 @@ import Testing
     @Test
     func with_RecordIsReferenceAndEvaluatedOnce() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim Path(1 To 2) As Waypoint
             With Path(Pick())
                 .X = 5
@@ -219,7 +219,7 @@ import Testing
     func evaluationOrder_IndexThenValueThenBoundsCheck() throws
     {
         // §6.8: an out-of-range target index raises 9 after the right-hand side was evaluated; nothing is written
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim A(1 To 1) As Long
             On Error Resume Next
             A(Next1()) = Next1()
@@ -232,7 +232,7 @@ import Testing
     @Test
     func strings_ConcatenationAndBuiltins() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim S As String
             S = "Ahoj"
             S = S & ", " & UCase$("svete") & vbTab
@@ -278,7 +278,7 @@ import Testing
             Randomize
             RaiseEvent Out(CStr(A = Rnd))
             """#
-        var r1 = try Exec.evalMain(body, seed: 42)
+        let r1 = try Exec.evalMain(body, seed: 42)
         #expect(r1.isCompleted, "\(r1.summary)")
         #expect(r1.out == ["True", "True"])
     }
@@ -289,7 +289,7 @@ import Testing
         // §11.5: (u >> 8) / 2^24 of the instance generator seeded with the instance seed
         let generator = ScriptRandom(seed: 5)
         let expected = (0..<3).map { _ in ExecTestHost.text(generator.nextSingle()) }
-        var r = try Exec.evalMain("RaiseEvent Out(CStr(Rnd))\nRaiseEvent Out(CStr(Rnd()))\nRaiseEvent Out(CStr(Rnd))", seed: 5)
+        let r = try Exec.evalMain("RaiseEvent Out(CStr(Rnd))\nRaiseEvent Out(CStr(Rnd()))\nRaiseEvent Out(CStr(Rnd))", seed: 5)
         #expect(r.isCompleted, "\(r.summary)")
         #expect(r.out == expected)
     }
@@ -297,7 +297,7 @@ import Testing
     @Test
     func end_EndsTheInstance() throws
     {
-        var r = try Exec.evalMain("RaiseEvent Out(\"a\")\nEnd\nRaiseEvent Out(\"b\")")
+        let r = try Exec.evalMain("RaiseEvent Out(\"a\")\nEnd\nRaiseEvent Out(\"b\")")
         #expect(r.status == "ended")
         #expect(r.out == ["a"])
         #expect(r.error == nil)

@@ -21,7 +21,7 @@ import Testing
     {
         // module 2 cells + Main's local 1 = 3; storageCells 6. A record temporary is allocated before later arguments are evaluated:
         // the second (M) needs 2 more cells (7 > 6), so error 7 is raised there and Mark is never called.
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim n As Long
             On Error Resume Next
             n = K((M), (M), Mark(1))
@@ -55,7 +55,7 @@ import Testing
     func nestedPendingTemporariesCountTowardsTheLimit() throws
     {
         // each level holds a 400,000-cell copy while the inner call's arguments are evaluated: the third copy exceeds 1,000,000
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim n As Long
             On Error Resume Next
             n = K((M), K((M), K((M), 0)))
@@ -78,8 +78,8 @@ import Testing
     @Test
     func failedCallsReleaseTheirTemporaries() throws
     {
-        var host = ExecTestHost()
-        var (instance, execution) = try Exec.start(Exec.outEvent + Self.pair + #"""
+        let host = ExecTestHost()
+        let (instance, execution) = try Exec.start(Exec.outEvent + Self.pair + #"""
             Public Sub Main()
                 On Error Resume Next
                 Deep 1, (M)
@@ -106,8 +106,8 @@ import Testing
     @Test
     func cancellationReleasesFramesTemporariesAndLocks() throws
     {
-        var host = ExecTestHost()
-        var (instance, execution) = try Exec.start(Exec.outEvent + Self.pair + #"""
+        let host = ExecTestHost()
+        let (instance, execution) = try Exec.start(Exec.outEvent + Self.pair + #"""
             Dim A() As String
             Public Sub Main()
                 ReDim A(1 To 3)
@@ -143,8 +143,8 @@ import Testing
     func nestedRecordsAndArraysOfRecordsCountEveryCell() throws
     {
         // Inner: 1 + 4 = 5 cells; Outer: 5 + 3 × 5 + 1 = 21; Dim w(1 To 2) As Outer: 42 cells; ReDim d(1 To 3) As Outer: 63 cells
-        var host = ExecTestHost()
-        var (instance, _) = try Exec.start(Exec.outEvent + #"""
+        let host = ExecTestHost()
+        let (instance, _) = try Exec.start(Exec.outEvent + #"""
             Type Inner
                 X As Long
                 Tags(1 To 4) As String
@@ -179,8 +179,8 @@ import Testing
     {
         for i in 0..<200
         {
-            var host = ExecTestHost()
-            var (instance, execution) = try Exec.start(Exec.outEvent + Self.pair + #"""
+            let host = ExecTestHost()
+            let (instance, execution) = try Exec.start(Exec.outEvent + Self.pair + #"""
                 Public Sub Main()
                     Dim S As String
                     S = String$(1000, "x")

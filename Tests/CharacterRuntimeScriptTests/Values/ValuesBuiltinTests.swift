@@ -216,7 +216,7 @@ fileprivate func scalars(_ s: String) -> [UInt32] { s.unicodeScalars.map(\.value
         same(L(-7)) { try call(.fix, L(-7)) }
         same(D(1e300)) { try call(.int, D(1e300)) }
         same(D(4503599627370495)) { try call(.int, D(4503599627370495.5)) }
-        same(D(-1)) { try call(.int, D(-5e-324)) }
+        same(D(-1)) { try call(.int, D(-Double.leastNonzeroMagnitude)) }
     }
 
     @Test func roundIsExactOnTheBinaryValue() {
@@ -230,7 +230,7 @@ fileprivate func scalars(_ s: String) -> [UInt32] { s.unicodeScalars.map(\.value
         same(D(0.3)) { try call(.round, D(0.1 + 0.2), L(15)) }
         same(D(-0.0)) { try call(.round, D(-0.4), L(0)) }                  // a zero result keeps the sign of x
         same(D(-0.0)) { try call(.round, D(-0.0), L(3)) }
-        same(D(0.0)) { try call(.round, D(4.9406564584124654E-324), L(15)) }
+        same(D(0.0)) { try call(.round, D(Double.leastNonzeroMagnitude), L(15)) }
         same(D(.greatestFiniteMagnitude)) { try call(.round, D(.greatestFiniteMagnitude), L(15)) }
         same(D(1e300)) { try call(.round, D(1e300), L(15)) }
         same(D(123456.123457)) { try call(.round, D(123456.1234567), L(6)) }

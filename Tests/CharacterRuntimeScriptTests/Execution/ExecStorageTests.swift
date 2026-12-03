@@ -16,7 +16,7 @@ import Testing
     @Test
     func reDim_DefaultLowerBoundZero_Multidimensional_LBoundUBound() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim A() As Long
             ReDim A(3)
             RaiseEvent Out(CStr(LBound(A)) & " " & CStr(UBound(A)))
@@ -35,7 +35,7 @@ import Testing
     func reDim_MoreThanEightDimensions_IsError9_ArrayUnchanged() throws
     {
         // decision I.6: run-time error 9
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim A() As Long
             ReDim A(2)
             A(1) = 4
@@ -53,7 +53,7 @@ import Testing
     @Test
     func reDim_OrderOfChecks_BoundsThen9Then7() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim A() As Long
             On Error Resume Next
             ReDim A(5 To 4)
@@ -75,7 +75,7 @@ import Testing
     @Test
     func reDimPreserve_KeepsCommonTuples_OnlyLastUpperMayChange() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim A() As Long, I As Long, J As Long, S As String
             ReDim A(1 To 2, 1 To 3)
             For I = 1 To 2
@@ -111,7 +111,7 @@ import Testing
     @Test
     func erase_FixedResetsDynamicReleases() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim F(1 To 2) As String, D() As Long
             F(1) = "a"
             ReDim D(4)
@@ -128,7 +128,7 @@ import Testing
     @Test
     func arrayAssignment_CopiesElements() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim A() As Long, B() As Long, F(1 To 3) As Long
             F(1) = 1: F(3) = 3
             A = F
@@ -146,7 +146,7 @@ import Testing
     @Test
     func arrayParameters_ByReference_FixedArrayParameterReDimIs10() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim D() As Long, F(2) As Long
             Fill D
             RaiseEvent Out(CStr(UBound(D)) & " " & CStr(D(1)))
@@ -172,7 +172,7 @@ import Testing
     @Test
     func locking_ModuleArray_Error10AndUnchanged() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             ReDim A(1 To 3)
             A(2) = 5
             Hold A(2)
@@ -200,7 +200,7 @@ import Testing
     @Test
     func records_CopyByValue_NestedAndArraysOfRecords() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim P As Waypoint, Q As Waypoint
             Dim Trip As Route
             Dim Path(1 To 2) As Waypoint
@@ -227,8 +227,8 @@ import Testing
     func storage_ExampleCellsAndFrames() throws
     {
         // §17.1 example: Dim path(1 To 20) As Waypoint occupies 20 × 3 = 60 cells
-        var host = ExecTestHost()
-        var instance = try Exec.instance(Waypoint + #"""
+        let host = ExecTestHost()
+        let instance = try Exec.instance(Waypoint + #"""
 
             Dim Path(1 To 20) As Waypoint
             Dim Names() As String
@@ -262,7 +262,7 @@ import Testing
     @Test
     func storage_LimitError7_ChangesNothing() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim A() As Long
             ReDim A(1 To 10)
             On Error Resume Next
@@ -285,7 +285,7 @@ import Testing
     @Test
     func storage_StringData_Error7_CellKeepsOldValue() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim S As String, T As String
             S = String$(60, "a")
             On Error Resume Next
@@ -303,7 +303,7 @@ import Testing
     func storage_ManyFramesAccounted_RecursionHitsError7() throws
     {
         // every frame allocates its locals: 30 frames × 10 cells exceed 200 cells
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             On Error Resume Next
             Deep 1
             RaiseEvent Out(CStr(Err.number) & " " & CStr(Deepest))
@@ -323,12 +323,12 @@ import Testing
     @Test
     func createInstance_LoweredStorageLimit_IsLimitExceeded_EntryFrameError7() throws
     {
-        var program = try Exec.program("Dim A(99) As Long\nPublic Sub Main()\nEnd Sub\n")
+        let program = try Exec.program("Dim A(99) As Long\nPublic Sub Main()\nEnd Sub\n")
         let refused = try ScriptInstance.create(program, ExecTestHost(), seed: 0, limits: Exec.limits { $0.maxStorageCells = 99 })
         #expect(refused.instance == nil)
         #expect(refused.refusals == ["limit-exceeded"])
         #expect(try ScriptInstance.create(program, ExecTestHost(), seed: 0, limits: Exec.limits { $0.maxStorageCells = 100 }).instance != nil)
-        var r = try Exec.eval("Public Sub Main()\n    Dim L(1 To 20) As Long\nEnd Sub\n", limits: Exec.limits { $0.maxStorageCells = 10 })
+        let r = try Exec.eval("Public Sub Main()\n    Dim L(1 To 20) As Long\nEnd Sub\n", limits: Exec.limits { $0.maxStorageCells = 10 })
         #expect(r.status == "failed")
         #expect(r.error?.number == 7 && r.error?.statement == -1)
     }
@@ -344,7 +344,7 @@ import Testing
     @Test
     func stringLength_LoweredLimitIsError14() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim S As String
             On Error Resume Next
             S = String$(10, "a") & "b"
@@ -357,7 +357,7 @@ import Testing
     @Test
     func stringGrowth_HitsError14AtDefaultLimit() throws
     {
-        var r = try Exec.evalMain(#"""
+        let r = try Exec.evalMain(#"""
             Dim S As String
             S = "x"
             On Error GoTo Full
