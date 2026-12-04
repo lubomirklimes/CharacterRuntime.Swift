@@ -10,14 +10,14 @@ let readRepository = ConformanceRunner.fileReader(root: suiteRoot)
 
 /// The published digests (Conformance.md §2, §2.1, §12.1); the manifests are authoritative, these pin them.
 enum Published {
-    static let runtime = "0dbd5e9aa999ef0f626b6f357da2cfe3cbdd37534855ffb3ab6457d24a156991"
-    static let runtimeFixtures = 426
-    static let runtimeBaseline = "05487d93fbadd80dbce423ee9569382a6daead572cd44b1813e1acf072231ccf"
+    static let runtime = "1ad305cb5a4676cfa3b58072afb8309862804fb7e0681cfb0e23b1b3816e8680"
+    static let runtimeFixtures = 430
+    static let runtimeBaseline = "9c0f5d4dda9b8fb821fe5c079517816471fc1d15201810abf4230e733b6cb320"
     static let runtimeBaselineFixtures = 371
     static let script = "361376a2ad4a4ae4456039568ae34ff101b192b91e26e2e2839b053c9f733517"
     static let scriptFixtures = 341
-    static let pack = "e2b4394b1ff6fc562a06c77d3954fd4d6514c9c92091b500b773da04bb08849a"
-    static let packFixtures = 250
+    static let pack = "dd720b4b6e38f531e5e5e5098d75d337c0d7c3d2d91fe4c00488d70c8f30cfd9"
+    static let packFixtures = 259
 }
 
 @Suite struct CanonicalTests {

@@ -215,9 +215,10 @@ enum ZipReader {
         var localReader = WindowReader(input, windowBytes: 4096)
         for r in records {
             let path = r.displayName
-            // Every entry range must lie before the central directory (row 12); a local header or data inside or after it overlaps it.
+            // The local header (fixed part, name and extra field) lies before the central directory: at an offset in the central
+            // directory, the end record or past the archive there is no local header, whatever bytes are found (row 10, not row 12).
             if r.localOffset + localLength > centralOffset {
-                throw fail(PackCodes.overlappingEntries, path, "The local header is not before the central directory (it overlaps it or lies outside the archive).")
+                throw fail(PackCodes.archiveStructure, path, "No local header at the central record's offset (it is not before the central directory).")
             }
             let local = try localReader.bytes(r.localOffset, localLength)
             if u32(local, 0) != localSignature { throw fail(PackCodes.archiveStructure, path, "No local header at the central record's offset.") }
@@ -226,9 +227,10 @@ enum ZipReader {
             let nameLength = Int(u16(local, 26)), extraLength = Int(u16(local, 28))
             if flags != r.flags || method != r.method { throw fail(PackCodes.archiveStructure, path, "The local header's flags or method differ from the central record.") }
             let data = r.localOffset + localLength + nameLength + extraLength
-            if data + r.compressedSize > centralOffset {
-                throw fail(PackCodes.overlappingEntries, path, "The entry's range is not before the central directory (it overlaps it or runs past the archive's end).")
+            if data > centralOffset {
+                throw fail(PackCodes.archiveStructure, path, "The local header's name and extra field run into the central directory.")
             }
+            // Data or a descriptor running into the central directory or past the archive is found by rows 11 and 12.
             let sameName = try nameLength == r.name.count && localReader.bytes(r.localOffset + localLength, nameLength) == r.name
             if !sameName {
                 throw fail(PackCodes.archiveStructure, path, "The local header's name differs from the central record.")

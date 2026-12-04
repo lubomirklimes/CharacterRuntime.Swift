@@ -684,21 +684,24 @@ public final class AnimationScheduler {
                 // A held animation may be released before this frame ends.
                 if releaseDue(a, now, floor) { continue }
             }
+            // Leaving the frame (branch draw, exit transition, exit-cycle) happens at its end, also when it was entered in this same pass
+            // (Runtime.md §2: coarse and fine host ticks give the same logical times).
+            let leave = deadline
             let current = a.frames[frame]; var next = frame + 1; var drew = false
             if exitPath && current.exitFrame >= 0 && current.exitFrame < a.frames.count { next = current.exitFrame }
             else if exitPath && current.exitFrame != ExitFrameValues.continue { next = a.frames.count }
             else if BranchSelection.samples(current.branches) {
                 let sample = random.nextPercent(); drew = true
-                if sample < 0 || sample >= 100 { failActive(time, "Invalid random sample.", RequestFailureCodes.randomSample); continue }
+                if sample < 0 || sample >= 100 { failActive(leave, "Invalid random sample.", RequestFailureCodes.randomSample); continue }
                 next = BranchSelection.next(current.branches, sample, frame: frame, frameCount: a.frames.count)
             }
             if exitPath && next < a.frames.count {
                 if drew { exitVisited.removeAll() }
                 let fresh = exitVisited.insert(next).inserted
-                if !fresh { emitExitCycle(a, time, next, limit: false); next = a.frames.count }
+                if !fresh { emitExitCycle(a, leave, next, limit: false); next = a.frames.count }
                 else {
                     exitSteps += 1
-                    if exitSteps > AnimationScheduler.exitPathLimit { emitExitCycle(a, time, next, limit: true); next = a.frames.count }
+                    if exitSteps > AnimationScheduler.exitPathLimit { emitExitCycle(a, leave, next, limit: true); next = a.frames.count }
                 }
             }
             frame = next; entered = false

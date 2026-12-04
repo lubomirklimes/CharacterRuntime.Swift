@@ -46,11 +46,47 @@ private func languagePack(scripts: Int, scriptLanguages: [String?], resourceIds:
         #expect(LanguageTags.lookup("-", ["", "cs"]) == nil)
         #expect(LanguageTags.lookup("-cs", ["", "cs"]) == nil)
         #expect(LanguageTags.lookup("cs-CZ", ["", "cs"]) == 1)
+        // §9: preferred tags are looked up as given; a range left empty matches nothing; only ASCII letters fold (§6.2).
+        for malformed in ["", "--", "-x-cs", "-c-s", "cs_CZ", "c", "\u{10D}s", "C\u{160}", "\u{E9}n"] {
+            #expect(LanguageTags.lookup(malformed, ["", "cs", "en"]) == nil)
+        }
+        #expect(LanguageTags.lookup("cs-", ["", "cs"]) == 1)
+        #expect(LanguageTags.lookup("cs--", ["", "cs"]) == 1)
+        #expect(LanguageTags.lookup("cs-abcdefghijklmnopqrstuvwxyz", ["", "cs"]) == 1)
+        #expect(!LanguageTags.areEqual("\u{E9}n", "\u{C9}N"))
+        #expect(LanguageTags.areEqual("\u{E9}n", "\u{E9}N"))
         let pack = try #require(try CharacterPack.open(languagePack(scripts: 1, scriptLanguages: [nil], resourceIds: 1, resourceLanguages: [nil, "cs"])).pack)
         defer { pack.close() }
         #expect(try pack.readResource("r0", languages: ["-", "cs"]).language == "cs")
         #expect(try pack.readResource("r0", languages: ["-cs", "cs"]).language == "cs")
         #expect(try pack.readResource("r0", languages: ["-"]).language == nil)   // rule 2
+        #expect(try pack.readResource("r0", languages: ["--", "-x-cs", "", "cs"]).language == "cs")
+        #expect(try pack.readResource("r0", languages: ["cs_CZ", "c", "\u{10D}s"]).language == nil)
+    }
+
+    /// CharacterPack.md §10.1 row 10: at a local header offset inside the central directory or the end record, or past the archive,
+    /// there is no local header (archive-structure; row 12's overlapping-entries is never reached). Data running into the central
+    /// directory without a descriptor is row 12.
+    @Test func localOffsetOutsideTheEntryRangesIsArchiveStructure() throws {
+        let valid = TestPack.basic()
+        func u16(_ b: [UInt8], _ at: Int) -> Int { Int(b[at]) | Int(b[at + 1]) << 8 }
+        func u32(_ b: [UInt8], _ at: Int) -> Int { u16(b, at) | u16(b, at + 2) << 16 }
+        func set32(_ b: inout [UInt8], _ at: Int, _ v: Int) { for i in 0..<4 { b[at + i] = UInt8(truncatingIfNeeded: v >> (8 * i)) } }
+        let end = valid.count - 22, cdStart = u32(valid, end + 16)
+        var records = [Int](), p = cdStart
+        while p < end { records.append(p); p += 46 + u16(valid, p + 28) + u16(valid, p + 30) + u16(valid, p + 32) }
+        let last = try #require(records.last)
+        let offsets: [Int] = [cdStart, cdStart + 4, last, end, cdStart - 10, valid.count - 10, valid.count, 0xFFFF_FF00, 0xFFFF_FFFF]
+        for offset in offsets {
+            var b = valid
+            set32(&b, last + 42, offset)
+            #expect(try CharacterPack.open(b).error?.code == "archive-structure")
+        }
+        let local = u32(valid, last + 42)
+        var b = valid
+        set32(&b, last + 20, 0x7FFF_FF00)
+        set32(&b, local + 18, 0x7FFF_FF00)
+        #expect(try CharacterPack.open(b).error?.code == "overlapping-entries")
     }
 
     /// The deep environment lists, per script, the variant §9 selects for the script's language, in manifest id order (cached per

@@ -202,6 +202,56 @@ func kinds(_ events: [AgentEvent]) -> [String] {
         let causes = events.compactMap { e -> String? in if case .animationStarted(_, _, _, _, let cause) = e.kind { return cause }; return nil }
         #expect(causes == ["interrupt-exit", "animation"])
     }
+
+    /// A scripted percent source that repeats its samples.
+    final class Repeating: RandomSource {
+        let samples: [Int]; var next = 0
+        init(_ s: [Int]) { samples = s }
+        func nextPercent() -> Int { defer { next += 1 }; return samples[next % samples.count] }
+        func nextInt(_ bound: Int) -> Int { percentRejection(bound) }
+    }
+    static func frame(_ ms: Int, _ exit: Int, _ branches: [WeightedBranch] = []) -> BranchFrame { BranchFrame(durationMs: ms, exitFrame: exit, branches: branches) }
+    /// Updates from `from` to `to` in steps of `step` ms, or (step 0) only at the next due times.
+    static func drive(_ s: AnimationScheduler, from: Double, to: Double, step: Double) -> [AnimationEvent] {
+        var events = s.drainEvents(); var t = from; var i = 0
+        while t < to && i < 100_000 {
+            t = min(to, step > 0 ? t + step : max(t, s.nextDue() ?? to)); i += 1
+            s.update(t); events += s.drainEvents()
+        }
+        return events
+    }
+
+    // CR (Runtime.md §2, §6): the exit-cycle error is the refused transition, at the end of the frame being left, however the host ticks fall.
+    @Test func theExitCycleErrorIsAtTheEndOfTheFrameBeingLeftForEveryHostTick() throws {
+        let cases: [(Bool, Double)] = [(false, 0), (false, 1), (false, 5), (false, 10), (false, 20), (false, 3000),
+                              (true, 0), (true, 1), (true, 10), (true, 2560), (true, 2570), (true, 3000)]
+        for (limit, step) in cases {
+            // limit: a branch loop on frame 1 (a draw every time) ends after 256 exit transitions; otherwise the cycle 1 → 2 → 1 ends at once.
+            let frames = limit ? [Self.frame(1000, 1), Self.frame(10, -2, [WeightedBranch(target: 1, percent: 100)]), Self.frame(10, -1)]
+                : [Self.frame(1000, 1), Self.frame(10, 2), Self.frame(10, 1)]
+            let s = try AnimationScheduler([PlaybackAnimation(name: "A", returnType: 2, returnName: "", frames: frames),
+                                            PlaybackAnimation(name: "B", returnType: 2, returnName: "", frames: [Self.frame(100, -1)])], random: Repeating([0]))
+            let a = s.request("A", 0); s.update(50); #expect(s.cancel(a, 50))
+            let b = s.request("B", 50)
+            let events = Self.drive(s, from: 50, to: 3000, step: step)
+            let end: Double = limit ? 50 + 257 * 10 : 70
+            #expect(events.filter { $0.kind == "exit-cycle" }.map(\.timeMs) == [end], "limit \(limit), step \(step)")
+            #expect(events.filter { $0.kind == "frame" && $0.animationIndex == 1 }.map(\.timeMs) == [end], "limit \(limit), step \(step)")
+            #expect(s.find(b)?.status == .completed && s.find(b)?.endedAtMs == end + 100, "limit \(limit), step \(step)")
+        }
+    }
+
+    // CR (Runtime.md §2, §4.2): an invalid random sample fails the request at the end of the frame whose branch draw it is.
+    @Test func anInvalidRandomSampleFailsTheRequestAtTheEndOfTheFrameBeingLeft() throws {
+        for step: Double in [0, 1, 5, 10, 20, 100] {
+            let s = try AnimationScheduler([PlaybackAnimation(name: "A", returnType: 2, returnName: "",
+                frames: [Self.frame(10, -1), Self.frame(10, -1, [WeightedBranch(target: 0, percent: 50)])])], random: Repeating([100]))
+            let a = s.request("A", 0)
+            _ = Self.drive(s, from: 0, to: 100, step: step)
+            let r = s.find(a)
+            #expect(r?.status == .failed && r?.failureCode == RequestFailureCodes.randomSample && r?.endedAtMs == 20, "step \(step)")
+        }
+    }
 }
 
 @Suite struct ServiceTests {
