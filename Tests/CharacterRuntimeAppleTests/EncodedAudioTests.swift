@@ -138,7 +138,7 @@ func analyze(_ s: ArraySlice<Float>, rate: Double) -> (peak: Float, hz: Double) 
     return (s.map { abs($0) }.max() ?? 0, Double(crossings) / 2 / (Double(s.count) / rate))
 }
 
-@Suite struct EncodedDecodingTests {
+@Suite(.timeLimit(.minutes(2))) struct EncodedDecodingTests {
     @Test func aSyntheticToneMp3DecodesToANonSilentToneOfTheExpectedLength() throws {
         let audio = try EncodedAudio(data: SyntheticMp3.tone(frames: 40), mediaType: EncodedAudio.mpeg, durationMs: 1000)
         let buffer = try #require(try AudioBuffers.buffer(audio))
@@ -196,8 +196,8 @@ func analyze(_ s: ArraySlice<Float>, rate: Double) -> (peak: Float, hz: Double) 
     }
 }
 
-@Suite struct EncodedPlaybackTests {
-    static let deviceRequired = ProcessInfo.processInfo.environment["CHARACTERRUNTIME_REQUIRE_AUDIO"] == "1"
+@Suite(.timeLimit(.minutes(2))) struct EncodedPlaybackTests {
+    static let deviceRequired = NativeIntegration.audioRequired
     static func tone(_ frames: Int, declared: Int) throws -> EncodedAudio {
         try EncodedAudio(data: SyntheticMp3.tone(frames: frames), mediaType: EncodedAudio.mpeg, durationMs: declared)
     }
@@ -247,8 +247,9 @@ func analyze(_ s: ArraySlice<Float>, rate: Double) -> (peak: Float, hz: Double) 
     }
     /// Real-time playback on the machine's output device, when there is one that plays in real time. Whether the device's render clock
     /// runs is detected explicitly (a host without audio hardware, or a virtual device that does not render, has none); the rendering
-    /// itself is verified deterministically above. CHARACTERRUNTIME_REQUIRE_AUDIO=1 makes a missing device a failure.
-    @Test func aRealTimeOutputDevicePlaysTheSegmentInRealTime() async throws {
+    /// itself is verified deterministically above. CHARACTERRUNTIME_REQUIRE_AUDIO=1 makes a missing device a failure. Native integration:
+    /// opt-in on the iOS Simulator (`NativeIntegration`).
+    @Test(.nativeAudio) func aRealTimeOutputDevicePlaysTheSegmentInRealTime() async throws {
         let sink = AVAudioSink(), log = ProblemLog()
         defer { sink.close() }
         sink.playEncoded(try Self.tone(12, declared: 300), offsetMs: 0, problem: log.report) // ≈ 313 ms decoded

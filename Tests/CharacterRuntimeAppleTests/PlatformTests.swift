@@ -23,7 +23,7 @@ func silentMp3Wave(frames: Int) -> [UInt8] {
     return w
 }
 
-@Suite struct Mp3Tests {
+@Suite(.timeLimit(.minutes(2))) struct Mp3Tests {
     @Test func syntheticLayer3StreamIsValidatedAndDecodedBySystem() throws {
         let wave = try WaveAudio.read(silentMp3Wave(frames: 20))
         #expect(wave.playableFormat == .mpegLayer3 && wave.sampleRate == 44100 && wave.channels == 1)
@@ -40,7 +40,7 @@ func silentMp3Wave(frames: Int) -> [UInt8] {
     }
 }
 
-@Suite @MainActor struct LifecycleTests {
+@Suite(.timeLimit(.minutes(2))) @MainActor struct LifecycleTests {
     func rig() throws -> (ManualClock, CharacterHost, HostedCharacter, HostedCharacter) {
         let clock = ManualClock()
         let host = CharacterHost(clock: clock, audioSession: .managedByApplication)
@@ -115,8 +115,27 @@ func silentMp3Wave(frames: Int) -> [UInt8] {
     }
 }
 
-@Suite struct SharedOutputTests {
-    @Test func sinksShareOneEngine() throws {
+@Suite(.timeLimit(.minutes(2))) struct SharedOutputTests {
+    /// Two voices on one engine, deterministically: an offline output renders both clips (no output device), both complete once, and
+    /// closed sinks ignore later calls.
+    @Test func sinksShareOneOfflineEngine() throws {
+        let offline = try OfflineOutput()
+        let first = AVAudioSink(output: offline.output), second = AVAudioSink(output: offline.output)
+        defer { first.close(); second.close(); offline.close() }
+        let clip = try WaveAudio.read(SyntheticAcs.pcm16(ms: 40))
+        first.play(clip, offsetMs: 0); second.play(clip, offsetMs: 10)
+        #expect(first.status == "Playing \(clip.codecName) 8000 Hz from 0 ms.", "\(first.status)")
+        #expect(second.status == "Playing \(clip.codecName) 8000 Hz from 10 ms.", "\(second.status)")
+        try offline.render(Int(OfflineOutput.rate / 10)) // 100 ms: both clips (40 and 30 ms) were consumed
+        #expect(OfflineOutput.completion(first) && OfflineOutput.completion(second),
+                "completions \(first.completedClips), \(second.completedClips) after \(offline.rendered) frames")
+        #expect(offline.audible.count > 0, "nothing audible in \(offline.rendered) rendered frames")
+        first.close()
+        first.play(clip, offsetMs: 0) // a closed sink ignores later calls
+        #expect(first.completedClips == 1)
+    }
+    /// The same on the machine's real output device (native integration).
+    @Test(.nativeAudio) func sinksShareOneEngine() throws {
         let output = AudioEngineOutput()
         let first = AVAudioSink(output: output), second = AVAudioSink(output: output)
         let clip = try WaveAudio.read(SyntheticAcs.pcm16(ms: 40))

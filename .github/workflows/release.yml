@@ -58,7 +58,11 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - run: swift build -c release
-      - run: swift test
+      # The same macOS verification as CI (every suite; the Apple suites limit each test to 2 minutes). The step limit is the final
+      # safeguard against a test that never finishes.
+      - name: Swift Testing suite
+        timeout-minutes: 20
+        run: swift test
       # The three conformance suites with their published digests (Conformance.md §2, §2.1, §12.1) and the math and random vectors
       # (§12.5). A failing native command fails the step at once; the runner exits non-zero when a fixture fails or a digest differs.
       - name: Conformance (all suites, the published digests and the vectors)

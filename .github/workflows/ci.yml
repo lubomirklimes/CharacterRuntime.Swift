@@ -38,8 +38,10 @@ jobs:
       - name: Release build
         run: swift build -c release
       # Deterministic tests of every target (Acs, Core, Apple, Script, Pack, ScriptPack, Conformance). Speech synthesis and audio output
-      # are machine capabilities: their tests report, but do not require, them.
+      # are machine capabilities: their native integration tests run here and report, but do not require, them. The Apple suites carry
+      # a 2-minute time limit per test; the step limit is the final safeguard (the whole suite takes well under a minute).
       - name: Swift Testing suite
+        timeout-minutes: 20
         run: swift test
       # The three suites of the conformance repository, each with its digest pinned; the runtime suite also reports and pins its
       # baseline runtime-1.0 (371 fixtures of C1–C14). The runner exits non-zero when a fixture fails or a digest differs.
@@ -84,25 +86,118 @@ jobs:
           path: conformance-results/
           if-no-files-found: ignore
 
+  # iOS: the SDK for device, the SDK and every test bundle for the Simulator, the Apple platform tests on the Simulator and the reference
+  # players. The portable suites (Acs, Core, Script, Pack, ScriptPack, conformance) are built for the Simulator here but run on macOS
+  # (package job): they do not depend on the platform. The native audio and speech integration tests of CharacterRuntimeAppleTests are
+  # skipped on the Simulator (opt-in, see Tests/CharacterRuntimeAppleTests/NativeIntegration.swift): the Simulator's audio and speech
+  # services depend on the runner's audio hardware and can block in native calls.
   apple:
-    name: iOS SDK and reference players
+    name: iOS SDK, Simulator platform tests and reference players
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 40
+    env:
+      DERIVED_DATA: ${{ github.workspace }}/build/DerivedData
+      RESULTS: ${{ github.workspace }}/build/results
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
           persist-credentials: false
-      - name: iOS device SDK build (no signing)
-        run: xcodebuild -scheme CharacterRuntime-Package -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
-      - name: iOS Simulator tests
+      - name: Toolchain
         run: |
           set -euo pipefail
-          id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
-          xcodebuild -scheme CharacterRuntime-Package -destination "id=$id" test
+          xcodebuild -version
+          xcrun simctl list runtimes
+          mkdir -p "$RESULTS"
+      # One arm64 iPhone Simulator (iPhone 16 Pro when available) on the newest iOS runtime, booted once. The explicit arch=arm64
+      # destination avoids the ambiguous arm64/x86_64 (Rosetta) destination match.
+      - name: Select and boot the Simulator
+        id: simulator
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          id=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          def version(runtime): return [int(p) for p in runtime.rsplit(".", 1)[-1].split("-")[1:] if p.isdigit()]
+          ios = sorted((k for k in devices if ".iOS-" in k), key=version, reverse=True)
+          phones = [d for k in ios for d in devices[k] if d["name"].startswith("iPhone")]
+          pick = next((d for d in phones if d["name"] == "iPhone 16 Pro"), phones[0] if phones else None)
+          if pick is None: sys.exit("No available iPhone Simulator.")
+          print(pick["udid"])')
+          echo "Simulator: $id"
+          xcrun simctl bootstatus "$id" -b
+          echo "destination=platform=iOS Simulator,id=$id,arch=arm64" >> "$GITHUB_OUTPUT"
+      - name: iOS device SDK build (no signing)
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          xcodebuild -scheme CharacterRuntime-Package -destination 'generic/platform=iOS' -derivedDataPath "$DERIVED_DATA" \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$RESULTS/ios-device-build.log"
+      # Every target and test bundle of the package for the Simulator, compiled once; the test step below runs without building.
+      - name: iOS Simulator SDK and test bundles
+        timeout-minutes: 15
+        env:
+          DESTINATION: ${{ steps.simulator.outputs.destination }}
+        run: |
+          set -euo pipefail
+          xcodebuild -scheme CharacterRuntime-Package -destination "$DESTINATION" -derivedDataPath "$DERIVED_DATA" \
+            build-for-testing 2>&1 | tee "$RESULTS/ios-simulator-build-for-testing.log"
+      # The deterministic Apple platform tests (rendering, decoding, offline audio rendering and scheduling, output loss, pause, resume
+      # and cancellation, host lifecycle and the asynchronous host API) on the Simulator. Each test has a 2-minute limit (Swift Testing
+      # trait; Xcode's allowance, 120 s default and 180 s maximum); the suite takes seconds. One test process (no Simulator clones):
+      # Swift Testing still runs the tests in parallel inside it. The step limit is the final safeguard; the log and the result bundle
+      # are kept either way.
+      - name: iOS Simulator platform tests
+        timeout-minutes: 12
+        env:
+          DESTINATION: ${{ steps.simulator.outputs.destination }}
+        run: |
+          set -euo pipefail
+          xcodebuild -scheme CharacterRuntime-Package -destination "$DESTINATION" -derivedDataPath "$DERIVED_DATA" \
+            -only-testing:CharacterRuntimeAppleTests -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 180 \
+            -resultBundlePath "$RESULTS/ios-simulator-tests.xcresult" \
+            test-without-building 2>&1 | tee "$RESULTS/ios-simulator-tests.log"
+      # After a failure or a timeout: which tests started and did not finish (Swift Testing's console events, where the log has them), and
+      # the native stacks of the test process if it is still alive (the Simulator's processes outlive a cancelled step).
+      - name: Diagnose the Simulator test run
+        if: failure()
+        timeout-minutes: 5
+        run: |
+          set -uo pipefail
+          log="$RESULTS/ios-simulator-tests.log"
+          if [ -f "$log" ]; then
+            echo "Tests that started but did not finish:"
+            python3 - "$log" <<'PY'
+          import re, sys
+          started, ended = [], set()
+          for line in open(sys.argv[1], errors="replace"):
+              if m := re.search(r"Test (\S+\)) started", line): started.append(m.group(1))
+              if m := re.search(r"Test (\S+\))(?: with \d+ test cases?)? (?:passed|failed|skipped)", line): ended.add(m.group(1))
+          print("\n".join(t for t in started if t not in ended) or "(none identified from the log)")
+          PY
+            grep -nE "Time limit|exceeded|timed out|error:|failed" "$log" | tail -n 50 || true
+          fi
+          for pid in $(pgrep -f 'xctest|CharacterRuntime-Package|PackageTests' || true); do
+            ps -o pid,etime,command -p "$pid" || true
+            sample "$pid" 3 -file "$RESULTS/sample-$pid.txt" >/dev/null 2>&1 && echo "Stacks: $RESULTS/sample-$pid.txt" || true
+          done
+      - name: Upload iOS logs and result bundle
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-results
+          path: build/results/
+          if-no-files-found: ignore
       - name: CharacterPlayer.macOS
+        timeout-minutes: 15
         run: xcodebuild -project samples/CharacterPlayer.macOS/CharacterPlayer.macOS.xcodeproj -scheme CharacterPlayer -configuration Release -destination 'generic/platform=macOS' build
       - name: CharacterPlayer.iOS (simulator)
-        run: xcodebuild -project samples/CharacterPlayer.iOS/CharacterPlayer.iOS.xcodeproj -scheme CharacterPlayer -configuration Debug -destination 'generic/platform=iOS Simulator' build
+        timeout-minutes: 15
+        env:
+          DESTINATION: ${{ steps.simulator.outputs.destination }}
+        run: xcodebuild -project samples/CharacterPlayer.iOS/CharacterPlayer.iOS.xcodeproj -scheme CharacterPlayer -configuration Debug -destination "$DESTINATION" build
       - name: CharacterPlayer.iOS (device SDK, no signing)
+        timeout-minutes: 15
         run: xcodebuild -project samples/CharacterPlayer.iOS/CharacterPlayer.iOS.xcodeproj -scheme CharacterPlayer -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build

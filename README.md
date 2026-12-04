@@ -118,6 +118,17 @@ swift run -c release characterruntime-conformance --suite conformance --set all 
 The tests use Swift Testing. With only the Command Line Tools selected, run them with Xcode's toolchain:
 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test`.
 
+The Apple platform tests are deterministic (offline audio rendering, no output device or speech service). A few native integration
+tests use the machine's real-time audio output and speech services: they run on macOS and devices, report a missing capability and
+pass; `CHARACTERRUNTIME_REQUIRE_AUDIO=1` and `CHARACTERRUNTIME_REQUIRE_SPEECH=1` make it a failure. On the iOS Simulator they are
+skipped unless `CHARACTERRUNTIME_NATIVE_TESTS=1` (or a `REQUIRE` variable) is set; xcodebuild passes these to the test process with the
+`TEST_RUNNER_` prefix:
+
+```
+TEST_RUNNER_CHARACTERRUNTIME_NATIVE_TESTS=1 xcodebuild -scheme CharacterRuntime-Package \
+  -destination 'platform=iOS Simulator,name=iPhone 16 Pro,arch=arm64' -only-testing:CharacterRuntimeAppleTests test
+```
+
 `characterruntime-conformance` executes the runtime, CharacterScript and CharacterPack suites of the `conformance/` submodule
 natively in Swift (`--set runtime|script|pack|all`; script-run fixtures at all four advance granularities) and prints each suite
 digest, which must equal the manifest's `suiteSha256`; `--vectors` checks the shared math and random reference vectors bit for bit.
