@@ -14,10 +14,10 @@ enum Published {
     static let runtimeFixtures = 430
     static let runtimeBaseline = "9c0f5d4dda9b8fb821fe5c079517816471fc1d15201810abf4230e733b6cb320"
     static let runtimeBaselineFixtures = 371
-    static let script = "361376a2ad4a4ae4456039568ae34ff101b192b91e26e2e2839b053c9f733517"
-    static let scriptFixtures = 341
-    static let pack = "dd720b4b6e38f531e5e5e5098d75d337c0d7c3d2d91fe4c00488d70c8f30cfd9"
-    static let packFixtures = 259
+    static let script = "a19f5c23ab5c0b37e5a44a42d84011953084d51ef01ea2a76202eab50c9b32c8"
+    static let scriptFixtures = 354
+    static let pack = "fbe20260e3599d9030d6d2d4cd5ae4da1ad0ea688b562350cafe4be90dfe4079"
+    static let packFixtures = 272
 }
 
 @Suite struct CanonicalTests {

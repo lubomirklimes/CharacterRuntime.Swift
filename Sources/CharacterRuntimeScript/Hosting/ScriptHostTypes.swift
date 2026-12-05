@@ -92,8 +92,9 @@ public final class ScriptResource: @unchecked Sendable {
     }
 
     /// The verified bytes (read once); rethrows the read function's error, which the script sees as error 1042 (decision N.10). A failed
-    /// read is kept; SDK misuse (`ScriptHostMisuseError`) is not kept and propagates.
-    func readBytes() throws -> [UInt8] {
+    /// read is kept; SDK misuse (`ScriptHostMisuseError`) is not kept and propagates. `package`: the conformance runner hashes what a
+    /// pack bridge resource reads (Conformance.md §14.5).
+    package func readBytes() throws -> [UInt8] {
         gate.lock()
         if let failure { gate.unlock(); throw failure }
         if let bytes { gate.unlock(); return bytes }

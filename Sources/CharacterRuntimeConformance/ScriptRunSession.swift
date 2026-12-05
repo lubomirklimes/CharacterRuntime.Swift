@@ -40,8 +40,13 @@ final class ScriptRunSession {
         init(_ id: String) { self.id = id }
     }
 
-    init(input: [String: CValue], named: @escaping (String) throws -> [UInt8], variant: String) {
-        self.input = input; self.named = named; self.variant = variant
+    /// Creates the instance of a `scriptCreate` step instead of parsing `source`: the pack bridge's `createInstance` for
+    /// `pack-script-resources` (CF §14.5). Nil for `script-run`.
+    let createInstance: ((ScriptHost, ScriptBindings, ScriptInstanceOptions) throws -> ScriptCreateResult)?
+
+    init(input: [String: CValue], named: @escaping (String) throws -> [UInt8], variant: String,
+         create: ((ScriptHost, ScriptBindings, ScriptInstanceOptions) throws -> ScriptCreateResult)? = nil) {
+        self.input = input; self.named = named; self.variant = variant; self.createInstance = create
         multi = (input["steps"]?.list ?? []).contains { $0["instance"] != nil }
     }
 
@@ -313,13 +318,19 @@ final class ScriptRunSession {
         let limits = try ScriptKinds.limits(stepObject)
         // statementsPerAdvance sets the script host's per-advance budget (CF §13.1), not an instance limit
         if step["limits"]?["statementsPerAdvance"] != nil { try scriptHost.setAdvanceBudget(ScriptKinds.advanceBudget(stepObject)) }
-        let parsed = try CharacterScript.parse(utf8: try ScriptKinds.source(input), limits: limits ?? .default)
-        guard let tree = parsed.tree, parsed.success else {
-            calls.append(callRecord(index, "scriptCreate", "refused",
-                                    .list(Self.sortedDistinct(parsed.diagnostics.filter(\.isError).map(\.code)).map(CValue.string))))
-            return
+        let options = ScriptInstanceOptions(seed: In.int(step, "seed", 0), limits: limits)
+        let result: ScriptCreateResult
+        if let createInstance {
+            result = try createInstance(scriptHost, try createBindings(), options)
+        } else {
+            let parsed = try CharacterScript.parse(utf8: try ScriptKinds.source(input), limits: limits ?? .default)
+            guard let tree = parsed.tree, parsed.success else {
+                calls.append(callRecord(index, "scriptCreate", "refused",
+                                        .list(Self.sortedDistinct(parsed.diagnostics.filter(\.isError).map(\.code)).map(CValue.string))))
+                return
+            }
+            result = try scriptHost.createInstance(tree, bindings: try createBindings(), options: options)
         }
-        let result = try scriptHost.createInstance(tree, bindings: try createBindings(), options: ScriptInstanceOptions(seed: In.int(step, "seed", 0), limits: limits))
         guard let instance = result.instance else {
             calls.append(callRecord(index, "scriptCreate", "refused", .list(result.refusals.map(CValue.string))))
             return

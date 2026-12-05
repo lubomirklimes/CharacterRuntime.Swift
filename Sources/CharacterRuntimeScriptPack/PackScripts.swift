@@ -13,8 +13,9 @@ public enum PackScripts {
     /// The CharacterScript level this bridge runs (CS §3.1).
     public static let supportedVersion = PackVersion(major: CharacterScript.supportedMajor, minor: CharacterScript.supportedMinor)
 
-    /// The resolver of a script running from `pack` (CP §12.2). `languages` is the language preference list of the running variant: for
-    /// a variant in language L, L first; for the language-neutral variant, the host's preferences (nil: the package's `languages`, CP §9).
+    /// The resolver of a script running from `pack` (CP §12.2). `languages` is the language preference list of the running variant (CP §9,
+    /// *Scripts from a package*): for a variant in language L, `[L]` only; for the language-neutral variant, the host's preferences (nil:
+    /// the package's `languages`).
     /// An unknown or unopenable character resolves to nothing (CS §8.1: error 1031); an unknown resource, or one of a media type this
     /// reader does not support, to nothing (CS §10.3: error 1040). A resource's bytes are read and verified at its first use; an entry that
     /// fails its integrity or content check is error 1042 then (CP §10.2). The resolver keeps the package alive.
@@ -74,8 +75,9 @@ public enum PackScripts {
                                        line: first?.span.startLine ?? 0, column: first?.span.startColumn ?? 0)
             return PackScriptLoadResult(entry: entry, language: read.language, tree: nil, resolver: nil, diagnostics: parsed.diagnostics, error: error)
         }
-        // The running variant's language comes first; the host's preferences (or the package's languages) follow (CP §9, §12.2).
-        let preferences: [String]? = read.language.map { [$0] + (languages ?? pack.manifest.languages) } ?? languages
+        // CP §9, Scripts from a package: a variant in language L resolves with [L] only, so it gets the variants deep validation describes
+        // for it (CP §12.1); the language-neutral variant uses the host's preferences (nil: the package's languages).
+        let preferences: [String]? = read.language.map { [$0] } ?? languages
         var result = PackScriptLoadResult(entry: entry, language: read.language, tree: tree, resolver: createResolver(pack, languages: preferences),
                                           diagnostics: parsed.diagnostics, error: nil)
         result.characterDescriptions = describeCharacters(pack)

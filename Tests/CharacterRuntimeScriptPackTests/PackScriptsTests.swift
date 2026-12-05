@@ -384,3 +384,127 @@ final class PackRig {
         #expect(references.allSatisfy { $0() == nil })
     }
 }
+
+/// The resource language of a script running from a package (CharacterPack.md §9, *Scripts from a package*): a variant in language L
+/// resolves `LoadResource` and `LoadResString` with `[L]` only (then the neutral variant, then the package's languages), whatever the host
+/// prefers, and gets exactly the variants deep validation describes for it (§12.1); the language-neutral variant uses the host's
+/// preferences, or the package's languages. The conformance fixtures P07 test the same through the conformance runner.
+@Suite struct PackScriptResourceLanguageTests {
+    static let script = "Version 1.0\nPublic Sub Main()\n    Dim T As String\n    T = LoadResString(\"greeting\")\nEnd Sub\n"
+
+    /// A package with the given languages, one script variant per entry of `scripts` (id, language) and, for each language of `resources`
+    /// (nil = neutral), a `greeting` text and a `voice` MP3 whose duration is 36 ms × (index + 1) × 5, so every variant has its own duration.
+    static func package(_ languages: [String], _ scripts: [(id: String, language: String?)], _ resources: [String?]) throws -> CharacterPack {
+        typealias F = PackScriptsFixture
+        var files: [(String, [UInt8])] = []
+        func item(_ path: String, _ data: [UInt8], _ members: String) -> String {
+            files.append((path, data))
+            return "{\(members),\"path\":\"\(path)\",\"size\":\(data.count),\"sha256\":\"\(F.sha(data))\"}"
+        }
+        func language(_ tag: String?) -> String { tag.map { ",\"language\":\(F.json($0))" } ?? "" }
+        let characters = item("characters/guide.acs", F.character, "\"id\":\"guide\"")
+        let scriptItems = scripts.map { s in
+            item("scripts/\(s.id).\(s.language?.lowercased() ?? "neutral").charscript", Array(script.utf8),
+                 "\"id\":\(F.json(s.id)),\"entries\":[\"Main\"]" + language(s.language))
+        }
+        var resourceItems: [String] = []
+        for (i, tag) in resources.enumerated() {
+            let name = tag?.lowercased() ?? "neutral"
+            resourceItems.append(item("resources/greeting.\(name).txt", Array("greeting \(name)".utf8),
+                                      "\"id\":\"greeting\",\"type\":\"text/plain\"" + language(tag)))
+            resourceItems.append(item("resources/voice.\(name).mp3", F.mp3(5 * (i + 1)),
+                                      "\"id\":\"voice\",\"type\":\"audio/mpeg\",\"durationMs\":\(36 * 5 * (i + 1))" + language(tag)))
+        }
+        let manifest = "{\"characterpack\":\"1.0\",\"id\":\"org.example.resource-languages\",\"version\":\"1.0.0\",\"name\":\"Resource languages\","
+            + "\"languages\":[\(languages.map(F.json).joined(separator: ","))],\"requires\":{\"characterScript\":\"1.0\"},"
+            + "\"characters\":[\(characters)],\"scripts\":[\(scriptItems.joined(separator: ","))],\"resources\":[\(resourceItems.joined(separator: ","))]}"
+        return try F.open(F.storedZip([("characterpack.json", Array(manifest.utf8))] + files))
+    }
+
+    /// The languages the bridge's resolver selects for greeting and voice, the voice's duration, and the descriptions the binding
+    /// validates against.
+    static func resolve(_ pack: CharacterPack, _ script: String, _ languages: [String]?) throws
+        -> (greeting: String?, voice: String?, durationMs: Int?, environment: [ScriptResourceDescription]) {
+        let loaded = try PackScripts.loadScript(pack, id: script, languages: languages)
+        #expect(loaded.succeeded, "\(String(describing: loaded.error))")
+        let resources = try #require(loaded.resolver?.resources)
+        let greeting = try #require(try resources("greeting"))
+        let voice = try #require(try resources("voice"))
+        return (greeting.language, voice.language, voice.durationMs, loaded.resourceDescriptions ?? [])
+    }
+
+    static func pairs(_ environment: [ScriptResourceDescription]) -> [String] {
+        environment.map { "\($0.id) \($0.language ?? "-")" }.sorted()
+    }
+
+    @Test(arguments: [nil, ["cs"], ["cs", "en"], ["en"], ["de"], ["en", "cs"]] as [[String]?])
+    func aLocalizedScriptUsesOnlyItsOwnLanguageThenTheNeutralVariant(host: [String]?) throws {
+        // neutral and en resources, no cs: a cs script gets the neutral variants, never en (the host's or the package's first language)
+        let pack = try Self.package(["en", "cs"], [("story", "cs")], [nil, "en"])
+        defer { pack.close() }
+        let r = try Self.resolve(pack, "story", host)
+        #expect(r.greeting == nil && r.voice == nil)
+        #expect(r.durationMs == 180)
+        // validation and running agree (CP §9, §12.1)
+        #expect(Self.pairs(r.environment) == ["greeting -", "voice -"])
+        #expect(r.environment.first { $0.id == "voice" }?.durationMs == 180)
+    }
+
+    @Test func anExactMatchWins() throws {
+        let pack = try Self.package(["en", "cs"], [("story", "cs")], [nil, "en", "cs"])
+        defer { pack.close() }
+        let r = try Self.resolve(pack, "story", ["en"])
+        #expect(r.greeting == "cs" && r.voice == "cs" && r.durationMs == 540)
+        #expect(r.environment.allSatisfy { $0.language == "cs" })
+    }
+
+    @Test func aRegionalVariantShortensItsOwnTagOnly() throws {
+        // cs-CZ → cs (RFC 4647 lookup, step 1); the host's en takes no part
+        let pack = try Self.package(["en", "cs", "cs-CZ"], [("story", "cs-CZ")], [nil, "en", "cs"])
+        defer { pack.close() }
+        let r = try Self.resolve(pack, "story", ["en"])
+        #expect(r.greeting == "cs" && r.voice == "cs" && r.durationMs == 540)
+    }
+
+    @Test func withoutANeutralVariantThePackageLanguagesDecideNotTheHost() throws {
+        // step 3: the first of the package's languages that has a variant (de), as validation describes, although the host prefers en
+        let pack = try Self.package(["de", "en", "cs"], [("story", "cs")], ["de", "en"])
+        defer { pack.close() }
+        for host in [nil, ["en"]] as [[String]?] {
+            let r = try Self.resolve(pack, "story", host)
+            #expect(r.greeting == "de" && r.voice == "de" && r.durationMs == 180)
+            #expect(r.environment.map(\.language) == ["de", "de"])
+        }
+    }
+
+    @Test func aNeutralScriptUsesTheHostsPreferencesOrThePackagesLanguages() throws {
+        let pack = try Self.package(["en", "cs"], [("story", nil)], [nil, "en", "cs"])
+        defer { pack.close() }
+        func pick(_ host: [String]?) throws -> String {
+            let r = try Self.resolve(pack, "story", host)
+            return "\(r.greeting ?? "-") \(r.voice ?? "-") \(r.durationMs ?? -1)"
+        }
+        #expect(try pick(nil) == "en en 360")                 // the package's languages: en first
+        #expect(try pick(["cs"]) == "cs cs 540")
+        #expect(try pick(["de"]) == "- - 180")
+        #expect(try pick(["de", "cs-CZ"]) == "cs cs 540")
+        // a neutral variant is validated against every resource variant (CP §12.1)
+        #expect(try Self.resolve(pack, "story", ["cs"]).environment.count == 6)
+    }
+
+    /// For a localized variant every resolved resource equals the description of its id that the binding validates against (CF §14.5).
+    @Test(arguments: [nil, ["en"], ["de", "cs"]] as [[String]?])
+    func theResolverAgreesWithTheEnvironmentOfALocalizedScript(host: [String]?) throws {
+        let pack = try Self.package(["de", "en", "cs"], [("story", "cs"), ("story", "en")], [nil, "de", "cs"])
+        defer { pack.close() }
+        let loaded = try PackScripts.loadScript(pack, id: "story", languages: host)
+        #expect(loaded.language != nil)
+        let resources = try #require(loaded.resolver?.resources)
+        let environment = loaded.resourceDescriptions ?? []
+        #expect(environment.count == 2)
+        for description in environment {
+            let resolved = try #require(try resources(description.id))
+            #expect(resolved.language == description.language && resolved.mediaType == description.type && resolved.durationMs == description.durationMs)
+        }
+    }
+}

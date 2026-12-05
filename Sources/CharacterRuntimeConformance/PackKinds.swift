@@ -4,23 +4,28 @@
 import Foundation
 import CharacterRuntimeCore
 import CharacterRuntimePack
+import CharacterRuntimeScript
+import CharacterRuntimeScriptPack
 
 /// The fixture kinds of the CharacterPack suite (Conformance.md §14): `pack-open`, `pack-read` and `pack-validate` through the public
-/// CharacterPack API (CP §12), with the pack bridge's script checker (CP §12.2) for `pack-validate`. Expected failures are results
-/// (`{"error": code}`, diagnostics); the runner adds no behavior.
+/// CharacterPack API (CP §12), with the pack bridge's script checker (CP §12.2) for `pack-validate`, and `pack-script-resources` through
+/// the pack bridge (`PackScripts`, CP §12.2). Expected failures are results (`{"error": code}`, diagnostics); the runner adds no behavior.
 enum PackKinds {
     /// The seam of the pack bridge: makes the bridge's script checker declaring `supportedVersion` (Conformance.md §14.4). Until the
     /// CharacterRuntimeScriptPack bridge is wired in here, a fixture whose validation actually calls the checker is a runner error
     /// (`not-implemented`), so that such fixtures are visibly pending rather than silently unchecked.
     static var makeScriptChecker: ((PackVersion) -> PackScriptChecker)? = ScriptPackWiring.makeScriptChecker
 
-    static func handles(_ kind: String) -> Bool { kind == "pack-open" || kind == "pack-read" || kind == "pack-validate" }
+    static func handles(_ kind: String) -> Bool {
+        kind == "pack-open" || kind == "pack-read" || kind == "pack-validate" || kind == "pack-script-resources"
+    }
 
     static func execute(_ kind: String, _ input: [String: CValue], named: @escaping (String) throws -> [UInt8]) throws -> CValue {
         switch kind {
         case "pack-open": return try open(input, named)
         case "pack-read": return try read(input, named)
         case "pack-validate": return try validate(input, named)
+        case "pack-script-resources": return try scriptResources(input, named)
         default: throw ConformanceError("fixture-kind", "Unknown fixture kind: " + kind)
         }
     }
@@ -154,6 +159,79 @@ enum PackKinds {
             if let code = row.scriptCode { o["scriptCode"] = .string(code) }   // the CharacterScript code of script-invalid (CF §14.4)
             return .object(o)
         })])
+    }
+
+    // MARK: pack-script-resources (CF §14.5)
+
+    static func scriptResources(_ input: [String: CValue], _ named: @escaping (String) throws -> [UInt8]) throws -> CValue {
+        try In.members(input, "pack-script-resources", "archive", "archiveSha256", "mutations", "limits", "script", "languages", "resources", "run")
+        let script = try In.text(.object(input), "script")
+        var languages: [String]?
+        if input["languages"] != nil {
+            languages = try In.list(.object(input), "languages").map { l -> String in
+                guard let s = l.string else { throw ConformanceError("fixture", "'languages' lists language tags.") }
+                return s
+            }
+        }
+        let ids = try In.list(.object(input), "resources").map { i -> String in
+            guard let s = i.string else { throw ConformanceError("fixture", "'resources' lists resource ids.") }
+            return s
+        }
+        var advance: Int64?
+        if let run = input["run"] {
+            guard let members = run.object, members.count == 1, let ms = members["advance"]?.int, ms >= 0 else {
+                throw ConformanceError("fixture", "'run' is {\"advance\": milliseconds}.")
+            }
+            advance = ms
+        }
+        let opened = try openArchive(input, named)
+        guard let pack = opened.pack else { return error(opened.error!) }
+        defer { pack.close() }
+        // The bridge loads the variant and builds its resolver and the environment it describes to the checker (CP §12.1, §12.2).
+        let loaded = try PackScripts.loadScript(pack, id: script, languages: languages)
+        if let e = loaded.error { return error(e) }
+        guard let descriptions = loaded.resourceDescriptions, let resolve = loaded.resolver?.resources else {
+            throw ConformanceError("fixture", "The bridge loaded the script without a resolver or resource descriptions.")
+        }
+        let environment = descriptions.stableSorted { a, b in
+            if !a.id.same(b.id) { return a.id.ordinalPrecedes(b.id) }
+            switch (a.language, b.language) {
+            case (nil, nil): return false
+            case (nil, _): return true
+            case (_, nil): return false
+            case (let x?, let y?): return x.ordinalPrecedes(y)
+            }
+        }.map { r -> CValue in
+            .object(["id": .string(r.id), "language": text(r.language), "type": .string(r.type), "durationMs": r.durationMs.map { .int(Int64($0)) } ?? .null])
+        }
+        let resources = try ids.map { id -> CValue in
+            guard let r = try resolve(id) else { return .null }
+            return .object(["id": .string(r.id), "language": text(r.language), "type": .string(r.mediaType),
+                            "durationMs": r.durationMs.map { .int(Int64($0)) } ?? .null, "sha256": readHash(r)])
+        }
+        var result: [String: CValue] = ["language": text(loaded.language), "environment": .list(environment), "resources": .list(resources)]
+        if let advance { result["run"] = try runScript(loaded, advance, named) }
+        return .object(result)
+    }
+
+    /// The hash of the bytes the resource's read returns (the read verifies the entry, CP §10.2), or null when the read fails.
+    static func readHash(_ resource: ScriptResource) -> CValue {
+        guard let bytes = try? resource.readBytes() else { return .null }
+        return .string(SHA256.hex(bytes))
+    }
+
+    /// The run of CF §14.5: no agents, the bridge's `createInstance` with seed 0, `Main`, one advance; the script events and executions of
+    /// CF §13.5, or the refusal. Not repeated in the variants of §13.6.
+    static func runScript(_ loaded: PackScriptLoadResult, _ advance: Int64, _ named: @escaping (String) throws -> [UInt8]) throws -> CValue {
+        let steps: [CValue] = [.object(["op": .string("scriptCreate"), "seed": .int(0)]), .object(["op": .string("scriptRun"), "entry": .string("Main")]),
+                               .object(["op": .string("advance"), "target": .int(advance)])]
+        let session = ScriptRunSession(input: ["agents": .list([]), "steps": .list(steps)], named: named, variant: ScriptGranularity.asWritten,
+                                       create: { host, bindings, options in try loaded.createInstance(on: host, bindings: bindings, options: options) })
+        let result = try session.run()
+        for call in result["calls"]?.list ?? [] {
+            if let refused = call["refused"] { return .object(["refused": refused]) }
+        }
+        return .object(["script": result["script"] ?? .list([]), "executions": result["executions"] ?? .list([])])
     }
 
     // MARK: Common input members (CF §14.1)
