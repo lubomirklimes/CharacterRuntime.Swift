@@ -204,6 +204,8 @@ public struct ScriptEvent {
     public let instance: ScriptHostInstance
     public var execution: ScriptHostExecution?
     public var statement: Int?
+    /// `script-statement`, `script-error`, `script-paused`: the branch path (statement ids of the enclosing `Branch` clauses, outermost
+    /// first; empty outside `Parallel`).
     public var branch: [Int]?
     /// `script-started`: the entry point or handler.
     public var entry: String?
@@ -229,7 +231,7 @@ public struct ScriptEvent {
     public var source: ScriptEventSource?
     /// `script-event-taken`: handler or wait-for; `script-event-removed`: rebinding or end.
     public var by: String?
-    /// `script-paused`: breakpoint or step.
+    /// `script-paused`: `breakpoint`, `step` or `pause` (§16.6 *Reasons*; the raw values of `ScriptSuspendReason`).
     public var reason: String?
     /// `script-error`: the error; `script-ended`: the execution's error or nil.
     public var error: ScriptExecutionError?
@@ -271,17 +273,61 @@ public struct ScriptCharacterEvent {
     public let agent: CharacterAgent
 }
 
-/// A variable as the debugger shows it (§16.2): scalar value, object (character name, resource id or binding name; nil for `Nothing`),
-/// or the fields or elements of a record or array.
-public struct ScriptDebugVariable: Sendable, Hashable {
+/// A variable as the debugger shows it (§16.6): its declared `name` and `type`, its `category` (with the `passing` of a parameter), its
+/// `declaration`, and its value — a scalar `value`, an object (`object`: the character name, resource id or binding name, with
+/// `objectKind` and the character's `agent`; nil for `Nothing`), the fields of a record (`children`), or an array (`array`: its dimensions
+/// and element count; read its elements in pages with `ScriptHostInstance.arrayElements(of:start:count:)`). `children` of an array lists
+/// its first 1,000 elements only for a variable's own array in the compatibility views (`ScriptHostInstance.frames(_:)` of an execution
+/// and `moduleVariables()`); it is nil in the paged views and for arrays inside elements and fields. An immutable copy: it never changes.
+///
+/// Equality compares the members above (a character by identity); the array storage a variable gives access to is not compared.
+public struct ScriptDebugVariable: @unchecked Sendable, Hashable {
+    // @unchecked: `agent` is Sendable; `storage` and `owner` are only handed back to the owning instance (on its thread) by
+    // `arrayElements(of:start:count:)` and `arrayInfo(of:)`.
     public let name: String
     public let type: String
     public let value: ScriptValue?
     public let object: String?
     public let children: [ScriptDebugVariable]?
+    /// Parameter, function result, local, `Static`, module variable, record field or array element.
+    public let category: ScriptVariableCategory
+    /// How a parameter is passed; nil for other categories.
+    public let passing: ScriptParameterPassing?
+    /// A module variable declared `WithEvents`.
+    public let isWithEvents: Bool
+    /// The span of the declared name; nil for array elements.
+    public let declaration: SourceSpan?
+    /// The kind of the object an object variable holds; nil for `Nothing` and for other values.
+    public let objectKind: ScriptObjectKind?
+    /// The agent of a character the variable holds, or nil.
+    public let agent: CharacterAgent?
+    /// Array metadata (§16.6) of an array variable, or nil.
+    public let array: ScriptArrayInfo?
+    let storage: ScriptArray?
+    weak var owner: ScriptHostInstance?
+
+    init(name: String, type: String, value: ScriptValue?, object: String?, children: [ScriptDebugVariable]?, category: ScriptVariableCategory,
+         passing: ScriptParameterPassing?, isWithEvents: Bool, declaration: SourceSpan?, objectKind: ScriptObjectKind?, agent: CharacterAgent?,
+         array: ScriptArrayInfo?, storage: ScriptArray?, owner: ScriptHostInstance?) {
+        self.name = name; self.type = type; self.value = value; self.object = object; self.children = children; self.category = category
+        self.passing = passing; self.isWithEvents = isWithEvents; self.declaration = declaration; self.objectKind = objectKind; self.agent = agent
+        self.array = array; self.storage = storage; self.owner = owner
+    }
+
+    public static func == (a: ScriptDebugVariable, b: ScriptDebugVariable) -> Bool {
+        a.name == b.name && a.type == b.type && a.value == b.value && a.object == b.object && a.children == b.children && a.category == b.category
+            && a.passing == b.passing && a.isWithEvents == b.isWithEvents && a.declaration == b.declaration && a.objectKind == b.objectKind
+            && a.agent === b.agent && a.array == b.array
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(name); hasher.combine(type); hasher.combine(value); hasher.combine(object); hasher.combine(children)
+        hasher.combine(category); hasher.combine(passing); hasher.combine(isWithEvents); hasher.combine(declaration); hasher.combine(objectKind)
+        hasher.combine(agent.map(ObjectIdentifier.init)); hasher.combine(array)
+    }
 }
 
-/// One frame of a call stack with its variables (§16.2), innermost first.
+/// One frame of a call stack with its variables (§16.6), innermost first.
 public struct ScriptDebugFrame: Sendable, Hashable {
     public let procedure: String
     public let statement: Int

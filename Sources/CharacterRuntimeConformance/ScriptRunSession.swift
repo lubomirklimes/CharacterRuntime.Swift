@@ -17,7 +17,7 @@ final class ScriptRunSession {
     let variant: String
     let clock = ManualClock()
     var slots: [Slot] = []
-    var events: [CValue] = [], frames: [CValue] = [], audio: [CValue] = [], calls: [CValue] = [], script: [CValue] = []
+    var events: [CValue] = [], frames: [CValue] = [], audio: [CValue] = [], calls: [CValue] = [], script: [CValue] = [], inspections: [CValue] = []
     var images: [String: CValue] = [:]
     var instances: [String: ScriptHostInstance] = [:]
     var executions: [Int: ScriptHostExecution] = [:]
@@ -88,9 +88,12 @@ final class ScriptRunSession {
         for s in slots { final[s.id] = try finalState(s) }
         var executionList = [CValue]()
         for id in executions.keys.sorted() { executionList.append(execution(executions[id]!)) }
-        return .object(["events": .list(events), "frames": .list(frames), "images": .object(images), "audio": .list(audio), "calls": .list(calls),
-                        "requests": .list(requests), "final": .object(final), "end": .int(try Canonical.milli(clock.nowMs)), "script": .list(script),
-                        "executions": .list(executionList)])
+        var result: [String: CValue] = ["events": .list(events), "frames": .list(frames), "images": .object(images), "audio": .list(audio),
+                                        "calls": .list(calls), "requests": .list(requests), "final": .object(final),
+                                        "end": .int(try Canonical.milli(clock.nowMs)), "script": .list(script), "executions": .list(executionList)]
+        // §13.5 Inspection: the member exists only in fixtures with a debugInspect step
+        if steps.contains(where: { $0["op"]?.string == "debugInspect" }) { result["inspections"] = .list(inspections) }
+        return .object(result)
     }
 
     // MARK: Agents (CF §6.1)
@@ -293,6 +296,11 @@ final class ScriptRunSession {
                 default: throw ConformanceError("fixture", "debugStep mode is into, over or out.")
                 }
                 return
+            case "debugSuspend": try instanceOf(step).suspend(); return
+            case "debugCancelSuspend": calls.append(callRecord(index, op, "result", .bool(try instanceOf(step).cancelSuspend()))); return
+            case "debugInspect":
+                inspections.append(try ScriptInspection.record(index, try instanceOf(step), step, agentName: { [unowned self] in try self.agentName($0) }))
+                return
             case "advanceRuntime", "run", "runUntilIdle", "runDue":
                 throw ConformanceError("fixture", "Only the script steps move the clock in script-run (CF §13.5).")
             default: break
@@ -387,7 +395,13 @@ final class ScriptRunSession {
         }
     }
 
+    /// The runtime steps of CF §6.1 that `script-run` accepts.
+    static let runtimeOps: Set<String> = ["play", "playState", "show", "hide", "moveTo", "gestureAt", "think", "speak", "timedWait", "cancel", "stopAll",
+                                          "pause", "resume", "reset", "setPosition", "dismissBalloon", "set", "unload"]
+
     func runtimeStep(_ index: Int, _ op: String, _ step: CValue) throws {
+        guard Self.runtimeOps.contains(op) else { throw ConformanceError("fixture", "Unknown script-run operation: " + op) }
+        if slots.isEmpty { throw ConformanceError("fixture", "The runtime step \(op) needs an agent.") }
         let slot = try slotOf(In.textOrNil(step, "agent") ?? slots[0].id)
         let agent = slot.agent!
         switch op {
@@ -512,7 +526,8 @@ final class ScriptRunSession {
             o["execution"] = executionId; o["branch"] = .list((e.branch ?? []).map { .int(Int64($0)) }); o["statement"] = optInt(e.statement)
             o["number"] = optInt(e.error?.number); o["source"] = optString(e.error?.source); o["handled"] = e.handled.map(CValue.bool) ?? .null
             o["callStack"] = stack()
-        case .paused: o["execution"] = executionId; o["statement"] = optInt(e.statement); o["reason"] = optString(e.reason); o["callStack"] = stack()
+        case .paused:
+            o["execution"] = executionId; o["branch"] = .list((e.branch ?? []).map { .int(Int64($0)) }); o["statement"] = optInt(e.statement); o["reason"] = optString(e.reason); o["callStack"] = stack()
         case .ended:
             o["execution"] = executionId; o["status"] = optString(e.status)
             o["error"] = e.error.map { .object(["number": .int(Int64($0.number)), "statement": optInt($0.statement)]) } ?? .null

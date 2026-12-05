@@ -207,6 +207,7 @@ extension Binder {
         switch syntax {
         case let n as NameExpression:
             let symbol = lookup(n.identifier)
+            note(n.name, symbol)
             switch symbol {
             case let v as VariableSymbol:
                 v.referenced = true
@@ -220,6 +221,7 @@ extension Binder {
                 report(Codes.typeMismatch, n, p.isFunction ? "The return value of '\(p.name)' can only be assigned inside '\(p.name)' (CharacterScript.md §7.3)." : "'\(p.name)' is a Sub, not a variable.")
                 return nil
             case nil where Binder.isBuiltinName(Binder.trimDollars(n.identifier)):
+                noteBuiltinUse(n.name, n.identifier)
                 report(Codes.readOnly, n, "'\(n.identifier)' is built in and cannot be assigned (CharacterScript.md §11).")
                 return nil
             case nil:
@@ -240,7 +242,9 @@ extension Binder {
                 if let r = bindMemberAccess(m, target, nil, statement: false, m) as? BoundReference { return Target(reference: r, object: nil, property: nil) }
                 return nil
             case let o as ObjectType:
-                guard let member = MemberCatalog.find(o, m.member.text) else {
+                let found = MemberCatalog.find(o, m.member.text)
+                noteMember(m.member, found)
+                guard let member = found else {
                     if o.kind == .host && o.interface == nil { uncheckedMember(m, o); return Target(reference: nil, object: target, property: nil) }
                     report(Codes.unknownMember, m.member, "'\(o.name)' has no member '\(m.member.text)' (CharacterScript.md §8.3, §10.2).")
                     return nil
@@ -453,6 +457,8 @@ extension Binder {
     private func bindFor(_ f: ForBlock) -> BoundStatement? {
         var variable: BoundVariableReference?
         let symbol = lookup(f.variable.text)
+        note(f.variable, symbol)
+        if let next = f.nextVariable, ASCII.equalsIgnoringCase(next.text, f.variable.text) { note(next, symbol) }
         if let v = symbol as? VariableSymbol {
             v.referenced = true
             if !(v.kind == .local || v.kind == .parameter && v.passing == .byVal) {
@@ -556,6 +562,7 @@ extension Binder {
                 related: [info.node.span])
             return nil
         }
+        note(label, info.node)
         return BoundLabel(info.name, scopeBlock)
     }
 
@@ -657,6 +664,7 @@ extension Binder {
 
     private func bindRaiseEvent(_ r: RaiseEventStatement) -> BoundStatement? {
         let symbol = lookup(r.name.text)
+        note(r.name, symbol)
         guard let e = symbol as? EventSymbol else {
             for a in r.arguments { _ = bindExpression(a.value) }
             if symbol == nil { report(Codes.unknownName, r.name, "There is no event '\(r.name.text)'; declare it with Event at module level (CharacterScript.md §9.5).") }
@@ -671,6 +679,14 @@ extension Binder {
 
     private func bindWaitFor(_ w: WaitForStatement) -> BoundStatement? {
         let symbol = lookup(w.source.text)
+        note(w.source, symbol)
+        if references != nil {
+            // every name that resolves is noted, also when the statement is rejected below (§16.7 symbolAt)
+            for c in w.captures { note(c, lookup(c.text)) }
+            if let s = symbol as? VariableSymbol, s.kind == .module, s.isWithEvents, let t = s.type as? ObjectType {
+                noteEvent(w.eventName, type: t.name, event: w.eventName.text)
+            }
+        }
         guard let source = symbol as? VariableSymbol, source.kind == .module, source.isWithEvents else {
             if symbol == nil { report(Codes.unknownName, w.source, "'\(w.source.text)' is not declared (CharacterScript.md §9.5).") }
             else { report(Codes.typeMismatch, w.source, "Wait For needs a module variable declared with Dim WithEvents; '\(w.source.text)' is not one (CharacterScript.md §9.5).") }

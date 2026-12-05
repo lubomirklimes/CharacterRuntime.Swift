@@ -397,7 +397,7 @@ final class MemberCallTask: Resumable {
         if ScriptInstance.isOrdinary(member) { try x.lease(fiber, target!) }
         let operation = try x.host.invoke(act.context, target!, member, args)
         self.operation = operation
-        if operation.isPending { return try x.block(fiber, OperationWait(operation)) }
+        if operation.isPending { return try x.block(fiber, OperationWait(operation, hostCall: member.isHostCall)) }
         return try finish(x)
     }
 

@@ -45,8 +45,9 @@ package enum ScriptObservation {
     case eventRemoved(event: String, source: ScriptObject, arguments: [ScriptValue], byEnd: Bool)
     /// `script-error`: every error, handled or not (§12.1).
     case error(execution: ScriptExecution, error: ScriptErrorInfo, handled: Bool)
-    /// `script-paused` (decision E.2): `byBreakpoint` true for `breakpoint`, false for `step`.
-    case paused(execution: ScriptExecution, statement: Int, byBreakpoint: Bool, callStack: [ScriptStackEntry])
+    /// `script-paused` (§16.4, §16.6): the suspended context (execution and branch path), the statement, the reason and the call stack,
+    /// captured at the suspension point.
+    case paused(execution: ScriptExecution, branch: [Int], statement: Int, reason: SuspendReason, callStack: [ScriptStackEntry])
     /// `script-ended`.
     case ended(execution: ScriptExecution, status: ScriptExecutionStatus, error: ScriptErrorInfo?)
 }

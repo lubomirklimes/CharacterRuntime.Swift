@@ -82,6 +82,9 @@ package final class ScriptArray {
     package private(set) var length: [Int32]?
     package private(set) var elements: SlotStore?
     package var locks = 0
+    /// The storage is no longer part of the instance (its frame ended, or the element or record holding it was discarded): the debugger
+    /// refuses to read it (§16.6). Set where the storage accounting releases it; never reset.
+    package internal(set) var isReleased = false
     init(_ element: BoundType, _ isFixed: Bool) { self.element = element; self.isFixed = isFixed }
     package var hasStorage: Bool { elements != nil }
     package var rank: Int { lower?.count ?? 0 }
@@ -169,6 +172,45 @@ enum StorageOps {
         case .record(let r): return strings(r.fields)
         case .array(let a): if let e = a.elements { return elementStrings(e) }; return 0
         default: return 0
+        }
+    }
+
+    /// `strings(slot)` for storage being released (a frame's slots and temporaries): the same walk, also marking every array it reaches as
+    /// released (`ScriptArray.isReleased`).
+    static func releasing(_ slot: Slot) -> Int64 {
+        switch slot {
+        case .value(let v): if let s = v.stringValue { return scalarLength(s) }; return 0
+        case .record(let r): return releasing(r.fields)
+        case .array(let a):
+            a.isReleased = true
+            if let e = a.elements, !isFlat(e.slots) { return releasing(e) }
+            return 0
+        default: return 0
+        }
+    }
+
+    static func releasing(_ store: SlotStore) -> Int64 {
+        var total: Int64 = 0
+        for s in store.slots { total &+= releasing(s) }
+        return total
+    }
+
+    /// The type holds arrays inside its values (a record with a fixed-size array field, directly or in a nested record).
+    static func holdsArrays(_ type: BoundType) -> Bool {
+        guard let r = type as? RecordType else { return false }
+        return r.fields.contains { $0.type is ArrayType || holdsArrays($0.type) }
+    }
+
+    /// Marks the arrays inside discarded elements as released (only called when `holdsArrays` of the element type).
+    static func markReleased<S: Sequence>(_ slots: S) where S.Element == Slot {
+        for s in slots {
+            switch s {
+            case .record(let r): markReleased(r.fields.slots)
+            case .array(let a):
+                a.isReleased = true
+                if let e = a.elements { markReleased(e.slots) }
+            default: break
+            }
         }
     }
 

@@ -5,14 +5,14 @@ import Foundation
 import CharacterRuntimeScript
 
 /// The fixture kinds of the CharacterScript suite (Conformance.md §13): `script-parse` and `script-validate` through the public
-/// CharacterScript operations (CS §10.1), `script-eval` (`ScriptEvaluation`) and `script-run` (`ScriptRunKind`). The runner adds no
+/// CharacterScript operations (CS §10.1), `script-eval` (`ScriptEvaluation`), `script-run` (`ScriptRunKind`) and `script-semantic` (`ScriptSemanticKind`). The runner adds no
 /// behavior: it decodes the input, calls the implementation and writes down its diagnostics in the canonical form. The input helpers
 /// here are shared by the other script kinds.
 enum ScriptKinds {
     /// The script host's default per-advance statement budget (CS §9.3; `statementsPerAdvance` of CF §13.1).
     static let defaultAdvanceBudget = 1_000_000
 
-    static func handles(_ kind: String) -> Bool { ["script-parse", "script-validate", "script-eval", "script-run"].contains(kind) }
+    static func handles(_ kind: String) -> Bool { ["script-parse", "script-validate", "script-eval", "script-run", "script-semantic"].contains(kind) }
 
     static func execute(_ kind: String, _ input: [String: CValue], named: @escaping (String) throws -> [UInt8]) throws -> CValue {
         switch kind {
@@ -20,6 +20,7 @@ enum ScriptKinds {
         case "script-validate": return try validate(input)
         case "script-eval": return try ScriptKindRoutes.evaluate(input, named: named)
         case "script-run": return try ScriptKindRoutes.run(input, named: named)
+        case "script-semantic": return try ScriptSemanticKind.execute(input)
         default: throw ConformanceError("fixture-kind", "Unknown fixture kind: " + kind)
         }
     }

@@ -327,6 +327,7 @@ extension Binder {
 
     /// `Set x = HostObject("name")` (§10.2): the object takes the interface type of the target.
     func bindHostObject(_ invocation: InvocationExpression, _ target: ObjectType) -> BoundExpression {
+        if let hostObjectName = invocation.target as? NameExpression { noteBuiltin(hostObjectName.name, "HostObject") }
         for a in invocation.arguments {
             guard let argumentName = a.name else { continue }
             report(Codes.unknownArgument, argumentName, "Built-in functions take positional arguments only (CharacterScript.md §11, decision B.2).")
@@ -365,6 +366,8 @@ extension Binder {
     func bindErr(_ m: MemberAccessExpression, _ arguments: [ArgumentNode]?, statement: Bool, _ syntax: ScriptNode) -> BoundExpression {
         let arguments = arguments ?? []
         let member = m.member.text
+        if let errName = m.target as? NameExpression { noteBuiltin(errName.name, "Err") }
+        if references != nil, let errMember = SemanticCatalog.errMember(member) { noteSymbol(m.member, errMember) }
         let property: Intrinsic? = switch ASCII.upper(member) {
         case "NUMBER": .errNumber
         case "DESCRIPTION": .errDescription

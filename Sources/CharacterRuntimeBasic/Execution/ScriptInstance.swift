@@ -43,6 +43,11 @@ package final class ScriptInstance {
     var stepKind: ScriptStepKind = .none
     var stepFiber: ScriptFiber?
     var stepDepth = 0
+    var pausedReasonStorage: SuspendReason = .pause
+    /// `Parallel` statements that stopped starting their branches because of a suspension (§16.6; `continueHeld`).
+    var held: [ScriptFiber] = []
+    /// The context the debugger released (`resume` or a step): the next settle continues it first.
+    var releasedFiber: ScriptFiber?
     package internal(set) var pausedStatement = -1
 
     private init(_ program: BoundProgram, _ host: ScriptEngineHost, _ seed: Int64, _ limits: ScriptLimits) throws {
@@ -171,6 +176,20 @@ package final class ScriptInstance {
         var progressed = false
         while !isSuspended {
             if budget.isExhausted { stoppedByBudget = true; return progressed }
+            if let fiber = releasedFiber {
+                // the context the debugger released continues first, exactly where it was suspended, then the Parallel starts it held,
+                // then whatever had been stopped or scheduled before the suspension (§16.6: the run is the same as without it)
+                releasedFiber = nil
+                if fiber.state == .waiting && fiber.wait is PauseWait {
+                    let rest = budgetStopped
+                    budgetStopped = []
+                    defer { budgetStopped.append(contentsOf: rest) }
+                    try resume(fiber)
+                    try continueHeld()
+                    progressed = true
+                }
+                continue
+            }
             if !budgetStopped.isEmpty {
                 // continue the stopped fibers; fibers that stop again go before those still waiting (they are inner to them)
                 let fiber = budgetStopped.removeFirst()
@@ -178,6 +197,7 @@ package final class ScriptInstance {
                 budgetStopped = []
                 defer { budgetStopped.append(contentsOf: rest) }
                 if fiber.state == .waiting && fiber.wait is BudgetWait { try resume(fiber); progressed = true }
+                if try continueHeld() { progressed = true }
                 continue
             }
             if round == nil {
@@ -194,8 +214,11 @@ package final class ScriptInstance {
             if !isRunnable(next) { continue }
             try resume(next)
             progressed = true
+            // a Parallel held by a suspension continues as soon as the branch it was starting has blocked (§16.6)
+            try continueHeld()
         }
-        round = nil   // the debugger suspended the instance: its next settle starts a new round, as before
+        // the debugger suspended the instance: the interrupted round (`round`, `roundNext`) is kept, so after the released context the
+        // rest of the round runs as it would have without the suspension (§16.6)
         return progressed
     }
 
@@ -228,7 +251,8 @@ package final class ScriptInstance {
 
     private func isRunnable(_ f: ScriptFiber) -> Bool {
         switch f.state {
-        case .notStarted: return true
+        // a branch is started only by its Parallel (§9.4 Creation), never by a round
+        case .notStarted: return f.parent == nil
         case .waiting: return f.wait!.isSatisfied(self)
         default: return false
         }
@@ -448,6 +472,7 @@ package final class ScriptInstance {
     func endInstance(_ executing: ScriptExecution) throws {
         if isEnded { return }
         isEnded = true
+        pauseRequested = false
         endingExecution = executing
         for e in executionList { try cancelExecution(e, ended: true) }
         clearQueue()
@@ -470,8 +495,11 @@ package final class ScriptInstance {
             host.instanceEnded(self)
         }
         // waiting fibers were unwound by the cancellation; those that waited for running work are resumed here
+        pauseRequested = false
         releaseSuspension()
+        releasedFiber = nil
         try settle()
+        held.removeAll()
         isDisposed = true
         account.close()
         // the live-frame list holds its links strongly: unlink whatever is left

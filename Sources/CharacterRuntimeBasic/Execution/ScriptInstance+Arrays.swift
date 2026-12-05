@@ -47,14 +47,23 @@ extension ScriptInstance {
         try account.check(newCells - oldCells, keptStrings - oldStrings)
         work(newCells)   // the new storage is allocated
         let elements = StorageOps.newElements(array.element, Int(count))
-        if preserve, let old = array.elements {
-            let keep = min(oldLast, newLast)
+        let discarded = array.elements
+        let keep = min(oldLast, newLast)
+        if preserve, let old = discarded {
             for row in 0..<rows {
                 for k in 0..<keep { elements.slots[row * newLast + k] = old.slots[row * oldLast + k] }
             }
         }
         array.setStorage(lower.map { Int32(truncatingIfNeeded: $0) }, length, elements)
         account.apply(newCells - oldCells, keptStrings - oldStrings)
+        // arrays inside the discarded elements are no longer storage of the instance (§16.6 inspection refuses them)
+        if let old = discarded, StorageOps.holdsArrays(array.element) {
+            if preserve {
+                for row in 0..<rows where keep < oldLast { StorageOps.markReleased(old.slots[(row * oldLast + keep)..<(row * oldLast + oldLast)]) }
+            } else {
+                StorageOps.markReleased(old.slots)
+            }
+        }
     }
 
     /// One `Erase` target (§5.2): a locked array is error 10; a fixed-size array is reset in place (error 10 when it was received as a
@@ -70,6 +79,7 @@ extension ScriptInstance {
         } else {
             account.release(StorageOps.saturating(Int64(elements.count), array.element.cells), strings)
             array.setStorage(nil, nil, nil)
+            if StorageOps.holdsArrays(array.element) { StorageOps.markReleased(elements.slots) }
         }
     }
 
@@ -85,9 +95,11 @@ extension ScriptInstance {
         let oldStrings = target.elements.map { StorageOps.elementStrings($0) } ?? 0
         let newStrings = source.elements.map { StorageOps.elementStrings($0) } ?? 0
         try account.check(newCells - oldCells, newStrings - oldStrings)
+        let discarded = target.elements
         if let elements = source.elements { target.setStorage(source.lower, source.length, StorageOps.cloneElements(elements)) }
         else { target.setStorage(nil, nil, nil) }
         account.apply(newCells - oldCells, newStrings - oldStrings)
+        if let old = discarded, StorageOps.holdsArrays(target.element) { StorageOps.markReleased(old.slots) }
     }
 }
 

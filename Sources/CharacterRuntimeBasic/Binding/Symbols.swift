@@ -87,6 +87,8 @@ package final class ConstantSymbol: Symbol {
 package final class EventSymbol: Symbol {
     package let declaration: EventDeclaration
     package var parameters: [(name: String, type: ScalarType)] = []
+    /// Per parameter: its declared type resolved to a scalar (otherwise `parameters` holds `Long` after a reported error).
+    var parameterTypeResolved: [Bool] = []
     package init(_ name: String, _ span: SourceSpan, _ declaration: EventDeclaration) { self.declaration = declaration; super.init(name, span) }
 }
 

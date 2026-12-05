@@ -80,9 +80,9 @@ final class InstancePort: ScriptEngineHost {
             e = ScriptEvent(.error, t, instance); e.execution = instance.wrap(execution); e.error = ScriptHostExecution.map(error)
             e.statement = error.statement < 0 ? nil : error.statement; e.branch = error.branch; e.handled = handled
             e.callStack = error.callStack.map(ScriptHostExecution.frame)
-        case .paused(let execution, let statement, let byBreakpoint, let callStack):
-            e = ScriptEvent(.paused, t, instance); e.execution = instance.wrap(execution); e.statement = statement
-            e.reason = byBreakpoint ? "breakpoint" : "step"; e.callStack = callStack.map(ScriptHostExecution.frame)
+        case .paused(let execution, let branch, let statement, let reason, let callStack):
+            e = ScriptEvent(.paused, t, instance); e.execution = instance.wrap(execution); e.branch = branch; e.statement = statement
+            e.reason = ScriptDebugFacts.reason(reason).rawValue; e.callStack = callStack.map(ScriptHostExecution.frame)
         case .ended(let execution, let status, let error):
             e = ScriptEvent(.ended, t, instance); e.execution = instance.wrap(execution); e.status = ScriptHostExecution.map(status).rawValue
             e.error = error.map(ScriptHostExecution.map)

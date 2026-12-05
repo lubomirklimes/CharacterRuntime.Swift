@@ -27,8 +27,8 @@ package enum ScriptGranularity {
         (input["steps"]?.list ?? []).contains { step in step["op"]?.string.map(hostInputOps.contains) ?? false }
     }
 
-    /// The members the four variants must share (§13.6): `script`, `executions`, `requests`, `calls`, `final`, `end`, and `events` and
-    /// `audio` split per agent (each record's `agent` member), each agent's subsequence in order. `frames` and `images` are excluded.
+    /// The members the four variants must share (§13.6): `script`, `executions`, `requests`, `calls`, `inspections` (when present), `final`,
+    /// `end`, and `events` and `audio` split per agent (each record's `agent` member), each agent's subsequence in order. `frames` and `images` are excluded.
     package static func comparable(_ result: CValue) -> CValue {
         func perAgent(_ records: CValue?) -> CValue {
             var map = [String: [CValue]]()
@@ -37,6 +37,7 @@ package enum ScriptGranularity {
         }
         var o = [String: CValue]()
         for key in ["script", "executions", "requests", "calls", "final", "end"] { o[key] = result[key] ?? .null }
+        if let inspections = result["inspections"] { o["inspections"] = inspections }
         o["events"] = perAgent(result["events"])
         o["audio"] = perAgent(result["audio"])
         return .object(o)

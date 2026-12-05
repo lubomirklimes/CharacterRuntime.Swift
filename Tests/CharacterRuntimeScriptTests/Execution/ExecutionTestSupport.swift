@@ -284,8 +284,8 @@ func single<T>(_ list: [T], sourceLocation: SourceLocation = #_sourceLocation) t
 }
 
 extension ExecTestHost {
-    var pausedReports: [(statement: Int, byBreakpoint: Bool, callStack: [ScriptStackEntry])] {
-        observations.compactMap { if case .paused(_, let s, let b, let c) = $0 { return (s, b, c) }; return nil }
+    var pausedReports: [(branch: [Int], statement: Int, reason: SuspendReason, callStack: [ScriptStackEntry])] {
+        observations.compactMap { if case .paused(_, let b, let s, let r, let c) = $0 { return (b, s, r, c) }; return nil }
     }
     var takenByHandler: Int { observations.filter { if case .eventTaken(_, _, _, _, true, _) = $0 { return true }; return false }.count }
     var droppedEvents: Int { observations.filter { if case .eventQueued(_, _, _, true) = $0 { return true }; return false }.count }

@@ -77,8 +77,9 @@ extension Binder {
     // ───────────────────────────── names ─────────────────────────────
 
     private func bindName(_ n: NameExpression) -> BoundExpression {
-        if n.name.kind != .identifier { return bindBuiltin(n.identifier, [], n, statement: false, parenthesized: false) }
+        if n.name.kind != .identifier { noteBuiltinUse(n.name, n.identifier); return bindBuiltin(n.identifier, [], n, statement: false, parenthesized: false) }
         let symbol = lookup(n.identifier)
+        note(n.name, symbol)
         switch symbol {
         case let v as VariableSymbol:
             v.referenced = true
@@ -92,6 +93,7 @@ extension Binder {
         case let p as ProcedureSymbol:
             return bindProcedureCall(p, [], n)
         case nil where Binder.isBuiltinName(n.identifier):
+            noteBuiltinUse(n.name, n.identifier)
             return bindBuiltin(n.identifier, [], n, statement: false, parenthesized: false)
         case nil:
             report(Codes.unknownName, n, "'\(n.identifier)' is not declared; declare it with Dim or Const (CharacterScript.md §5.1).")
@@ -107,14 +109,16 @@ extension Binder {
     func bindCall(_ callee: ScriptExpression, _ arguments: [ArgumentNode], _ syntax: ScriptNode, statement: Bool) -> BoundExpression {
         switch callee {
         case let n as NameExpression:
-            if n.name.kind != .identifier { return bindBuiltin(n.identifier, arguments, syntax, statement: statement, parenthesized: !statement) }
+            if n.name.kind != .identifier { noteBuiltinUse(n.name, n.identifier); return bindBuiltin(n.identifier, arguments, syntax, statement: statement, parenthesized: !statement) }
             let symbol = lookup(n.identifier)
+            note(n.name, symbol)
             switch symbol {
             case let p as ProcedureSymbol: return bindProcedureCall(p, arguments, syntax)
             case let v as VariableSymbol where !statement && v.type is ArrayType:
                 v.referenced = true
                 return index(BoundVariableReference(n, v), arguments, syntax)
             case nil where Binder.isBuiltinName(n.identifier):
+                noteBuiltinUse(n.name, n.identifier)
                 return bindBuiltin(n.identifier, arguments, syntax, statement: statement, parenthesized: !statement)
             case nil:
                 bindArgumentsForErrors(arguments)
@@ -172,6 +176,7 @@ extension Binder {
                 report(Codes.unknownMember, m.member, "The record '\(record.name)' has no field '\(name)' (CharacterScript.md §5.3).")
                 return BoundError(syntax)
             }
+            note(m.member, field.declaration)
             let reference = BoundFieldReference(m, target, field)
             if statement {
                 if let arguments { bindArgumentsForErrors(arguments) }
@@ -184,7 +189,9 @@ extension Binder {
             report(Codes.typeMismatch, syntax, "The field '\(field.name)' is not an array.")
             return BoundError(syntax)
         case let type as ObjectType:
-            guard let member = MemberCatalog.find(type, name) else {
+            let found = MemberCatalog.find(type, name)
+            noteMember(m.member, found)
+            guard let member = found else {
                 if let arguments { bindArgumentsForErrors(arguments) }
                 if type.kind == .host && type.interface == nil {
                     uncheckedMember(m, type)

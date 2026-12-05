@@ -116,44 +116,113 @@ public final class ScriptHostInstance {
         host.remove(self)
     }
 
-    // MARK: Debugger (§16.2)
+    // MARK: Debugger (§16.2, §16.6)
 
-    /// The instance is suspended at a breakpoint or step: the script host does not advance (§9.3 "Paused execution").
+    /// The instance is suspended at a breakpoint, a step or a pause: the script host does not advance (§9.3 "Paused execution").
     public var isSuspended: Bool { !isDisposed && engine.isSuspended }
     /// The statement the instance is suspended before, or nil.
     public var suspendedStatement: Int? { isSuspended ? engine.pausedStatement : nil }
+    /// Why the instance is suspended (§16.6 *Reasons*), or nil when it is not.
+    public var suspendReason: ScriptSuspendReason? { isSuspended ? ScriptDebugFacts.reason(engine.pausedReason) : nil }
+    /// `suspendPending` (§16.6): a pause was requested with `suspend()` and has neither taken effect nor been withdrawn. It takes effect
+    /// before the next statement any execution of the instance runs, also one started later.
+    public var isSuspendPending: Bool { !isDisposed && engine.isPauseRequested }
 
     /// `setBreakpoints(statementIds)`: an execution pauses before such a statement or clause (§16.1 ids).
     public func setBreakpoints<S: Sequence>(_ statementIds: S) throws where S.Element == Int { _ = try liveHost(); engine.setBreakpoints(statementIds) }
     /// The breakpoints set.
     public var breakpoints: Set<Int> { engine.breakpoints }
-    /// `suspend`: pauses before the next statement any execution of the instance runs.
+    /// `suspend` (§16.6): requests a pause before the next statement any execution of the instance runs (`isSuspendPending`); it is
+    /// reported by `script-paused` with reason `pause`. Nothing happens while the instance is suspended. Withdraw a pending pause with
+    /// `cancelSuspend()`.
     public func suspend() throws { _ = try liveHost(); engine.requestPause() }
+    /// `cancelSuspend` (§16.6): withdraws a pending pause; false when none was pending. It never resumes a suspended instance and changes
+    /// nothing else (breakpoints, an active step, executions, time).
+    @discardableResult
+    public func cancelSuspend() throws -> Bool { _ = try liveHost(); return engine.cancelPause() }
     /// `resume`: continues a suspended instance; the next `advance` continues from T.
     public func resume() throws { _ = try liveHost(); engine.continueExecution() }
     public func stepInto() throws { _ = try liveHost(); engine.stepInto() }
     public func stepOver() throws { _ = try liveHost(); engine.stepOver() }
     public func stepOut() throws { _ = try liveHost(); engine.stepOut() }
 
-    /// `frames(execution)`: the call stack of the execution (of its suspended branch when the instance is suspended in it), innermost
-    /// first, with the variables of each frame.
+    /// `contexts()` (§16.6): a snapshot of the instance's execution contexts — every unfinished execution in start order, each as its
+    /// implicit branch followed by the branches of its running `Parallel` in source order, each followed by its nested contexts. A finished
+    /// branch stays listed (completed, failed or cancelled) while its `Parallel` still runs. Read-only: it changes nothing in the instance.
+    /// - Throws: `ScriptHostMisuseError` after disposal.
+    public func executionContexts() throws -> [ScriptExecutionContext] {
+        _ = try liveHost()
+        return engine.contexts().map { ScriptExecutionContext(self, $0) }
+    }
+
+    /// `frames(execution)` (§16.6): the call stack of the execution (of its suspended context when the instance is suspended in it, else
+    /// of its implicit branch), innermost first, with the variables of each frame. For compatibility each variable that is an array also
+    /// lists up to its first 1,000 elements in `children` (arrays inside those elements and inside record fields give metadata only); this
+    /// is a convenience, not the paged element reading of §16.6. To inspect arrays, use `frames(_:)` of a `ScriptExecutionContext` and read
+    /// pages with `arrayElements(of:start:count:)`.
     /// - Throws: `ScriptHostMisuseError` after disposal or for an execution of another instance.
     public func frames(_ execution: ScriptHostExecution) throws -> [ScriptDebugFrame] {
         _ = try liveHost()
         guard execution.instance === self else { throw ScriptHostMisuseError.argument("The execution belongs to another instance.") }
         var fiber: ScriptFiber = execution.engine.root
         if let paused = engine.pausedFiber, paused.execution === execution.engine { fiber = paused }
-        return engine.frames(fiber).map { ScriptDebugFrame(procedure: $0.procedure, statement: $0.statement, variables: $0.variables.map(Self.view)) }
+        return framesOf(fiber, eagerElements: true)
     }
 
-    /// The module variables in declaration order.
-    public func moduleVariables() throws -> [ScriptDebugVariable] {
+    /// `frames(context)` (§16.6): the frames of a live execution context, innermost first, through the frames of its enclosing contexts,
+    /// with classified variables; arrays give their metadata (`ScriptDebugVariable.array`) and no elements. Empty when the context has not
+    /// started, has finished or no longer exists. Reading frames changes nothing.
+    /// - Throws: `ScriptHostMisuseError` after disposal or for a context of another instance.
+    public func frames(_ context: ScriptExecutionContext) throws -> [ScriptDebugFrame] {
         _ = try liveHost()
-        return engine.moduleVariableViews().map(Self.view)
+        guard context.instance === self else { throw ScriptHostMisuseError.argument("The context belongs to another instance.") }
+        return framesOf(context.fiber, eagerElements: false)
     }
 
-    private static func view(_ v: ScriptVariableView) -> ScriptDebugVariable {
-        ScriptDebugVariable(name: v.name, type: v.type, value: v.scalar, object: v.object?.sourceName, children: v.children?.map(view))
+    private func framesOf(_ fiber: ScriptFiber, eagerElements: Bool) -> [ScriptDebugFrame] {
+        engine.frames(fiber, eagerElements: eagerElements).map {
+            ScriptDebugFrame(procedure: $0.procedure, statement: $0.statement, variables: $0.variables.map { ScriptDebugFacts.variable(self, $0) })
+        }
+    }
+
+    /// The module variables in declaration order. For compatibility each module array also lists up to its first 1,000 elements in
+    /// `children` (arrays inside elements and fields give metadata only); this is a convenience, not the paged element reading of §16.6:
+    /// use `moduleVariables(includeElements: false)` and `arrayElements(of:start:count:)`.
+    public func moduleVariables() throws -> [ScriptDebugVariable] { try moduleVariables(includeElements: true) }
+
+    /// The module variables in declaration order (§16.6 `moduleVariables()`): with `includeElements` false arrays give their metadata only
+    /// (read their elements with `arrayElements(of:start:count:)`); true is `moduleVariables()`.
+    public func moduleVariables(includeElements: Bool) throws -> [ScriptDebugVariable] {
+        _ = try liveHost()
+        return engine.moduleVariableViews(eagerElements: includeElements).map { ScriptDebugFacts.variable(self, $0) }
+    }
+
+    /// `elements(array, start, count)` (§16.6): at most `count` elements (at most 10,000 per call) of an array variable this instance
+    /// reported, from the 0-based position `start` in index-tuple order with the last index varying fastest, read from the array's current
+    /// storage. Each element is named by its index tuple (`(1, 2)`); arrays inside elements give metadata only. Empty when `start` is at or
+    /// after the element count.
+    /// - Throws: `ScriptHostMisuseError` (`invalidArgument`) when `array` is not an array variable of this instance, when its storage is
+    ///   no longer part of the instance (the frame it belonged to has returned, or the element or record holding it was discarded by
+    ///   `ReDim`, `Erase` or an array assignment), or when `start` or `count` is negative; (`disposed`) after disposal.
+    public func arrayElements(of array: ScriptDebugVariable, start: Int, count: Int) throws -> [ScriptDebugVariable] {
+        let storage = try storageOf(array)
+        if start < 0 { throw ScriptHostMisuseError.argument("start must not be negative.") }
+        if count < 0 { throw ScriptHostMisuseError.argument("count must not be negative.") }
+        return ScriptInstance.elements(storage, start: Int64(start), count: count).map { ScriptDebugFacts.variable(self, $0) }
+    }
+
+    /// The current metadata of an array variable this instance reported (the array may have changed since the variable was read).
+    /// - Throws: `ScriptHostMisuseError` (`invalidArgument`) when `array` is not an array variable of this instance or its storage is no
+    ///   longer part of the instance (as for `arrayElements`); (`disposed`) after disposal.
+    public func arrayInfo(of array: ScriptDebugVariable) throws -> ScriptArrayInfo {
+        ScriptDebugFacts.arrayInfo(try storageOf(array))
+    }
+
+    private func storageOf(_ array: ScriptDebugVariable) throws -> ScriptArray {
+        _ = try liveHost()
+        guard let storage = array.storage, array.owner === self else { throw ScriptHostMisuseError.argument("Not an array variable of this instance.") }
+        if storage.isReleased { throw ScriptHostMisuseError.argument("The array is no longer storage of this instance (its frame has returned or it was discarded).") }
+        return storage
     }
 
     // MARK: Internals

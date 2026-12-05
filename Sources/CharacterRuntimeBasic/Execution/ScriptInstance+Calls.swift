@@ -62,10 +62,10 @@ extension ScriptInstance {
             let v = symbols[i]
             if v.isReference { continue }
             let slot = frame.slots.slots[i]
-            strings += StorageOps.strings(slot)
+            strings += StorageOps.releasing(slot)
             if let a = v.type as? ArrayType, a.isFixed != true { cells &+= StorageOps.cells(v.type, slot) }
         }
-        for t in frame.temporaries { strings += StorageOps.strings(t) }
+        for t in frame.temporaries { strings += StorageOps.releasing(t) }
         work(cells)
         account.release(cells, strings)
         for r in frame.references { r.release() }

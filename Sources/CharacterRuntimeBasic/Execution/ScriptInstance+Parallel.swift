@@ -37,6 +37,7 @@ final class ParallelTask: Resumable {
                 let branch = p.branches[i]
                 let child = ScriptFiber(parent.execution, parent, branch, i)
                 child.outer = outer
+                child.parallelOf = (p.id, p.isAny)
                 // unowned: the closure is stored in the child itself and runs only as `child.body!()` while the child is resumed
                 child.body = { [unowned child] in BranchTask(child, frame, branch) }
                 children.append(child)
@@ -53,6 +54,9 @@ final class ParallelTask: Resumable {
                 let child = children[next]
                 next += 1
                 try x.resume(child)
+                // the debugger suspended the instance inside the branch: start no further branch until that branch has reached its next
+                // blocking point after the instance is resumed (§16.6 Suspension points)
+                if ScriptInstance.heldByDebugger(child) { return try x.holdForSuspension(parent, child) }
                 // the advance budget ran out inside the branch: stop here too, so the next settle continues the branch first (N.3)
                 if x.budget.isExhausted { return try x.pauseForBudget(parent) }
             }

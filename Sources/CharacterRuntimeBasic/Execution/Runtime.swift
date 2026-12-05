@@ -88,6 +88,8 @@ package final class ScriptFiber: CustomStringConvertible {
     package let branch: BoundBranch?
     /// Position among the branches of its `Parallel` (source order).
     package let index: Int
+    /// For a branch: the statement id of its `Parallel` and whether it is `Parallel Any` (§16.6 `parallel`).
+    package internal(set) var parallelOf: (statement: Int, isAny: Bool)?
     /// Statement ids of the enclosing `Branch` headers, outermost first (§16.4 `branch`).
     package let branchPath: [Int]
     package internal(set) var state: FiberState = .notStarted
@@ -158,7 +160,9 @@ final class SleepWait: Wait {
 
 final class OperationWait: Wait {
     let operation: ScriptOperation
-    init(_ operation: ScriptOperation) { self.operation = operation }
+    /// A host member call (§10.2) rather than a character request (§8.3), for inspection (§16.6 `wait`).
+    let isHostCall: Bool
+    init(_ operation: ScriptOperation, hostCall: Bool) { self.operation = operation; isHostCall = hostCall }
     override func isSatisfied(_ instance: ScriptInstance) -> Bool { !operation.isPending }
     override func abandon() { operation.abandon() }
 }
@@ -191,6 +195,14 @@ final class BudgetWait: Wait {
 final class PauseWait: Wait {
     var released = false
     override func isSatisfied(_ instance: ScriptInstance) -> Bool { released && !instance.isSuspended }
+}
+
+/// A `Parallel` stopped starting its branches because the debugger suspended the instance inside the branch it was starting (§16.6
+/// *Suspension points*): the remaining branches start, in `ScriptInstance.settle()`, right after that branch has reached its next
+/// blocking point or finished. Never satisfied by itself: the instance resumes the held fibers explicitly (`continueHeld`).
+final class HoldWait: Wait {
+    unowned let child: ScriptFiber
+    init(_ child: ScriptFiber) { self.child = child }
 }
 
 /// One execution (§3.3, §10.1): an entry point started by the host, or an event handler. Its implicit branch is `root`.

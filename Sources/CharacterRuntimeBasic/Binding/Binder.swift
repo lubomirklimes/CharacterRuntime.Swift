@@ -64,7 +64,11 @@ final class Binder {
     var loadCharacterIds: [String] = [], loadResourceIds: [String] = [], loadResStringIds: [String] = [], hostCharacterNames: [String] = []
     var hostObjects: [(name: String, interface: String)] = []
 
-    private init(_ tree: ScriptSyntaxTree, _ env: ScriptEnvironment?) { self.tree = tree; self.env = env; limits = tree.limits }
+    /// Resolutions recorded for the semantic model (§16.7): identifier token offset → what it denotes. Nil when binding for validation
+    /// or execution (the hooks `note` and `noteBuiltin` then do nothing).
+    var references: [Int: SemanticTarget]?
+
+    init(_ tree: ScriptSyntaxTree, _ env: ScriptEnvironment?) { self.tree = tree; self.env = env; limits = tree.limits }
 
     /// Binds a tree. The diagnostics are the static and resolution diagnostics only (the caller adds parse diagnostics).
     static func bind(_ tree: ScriptSyntaxTree, _ environment: ScriptEnvironment?) -> (program: BoundProgram, diagnostics: [ScriptDiagnostic], facts: ScriptFacts) {
@@ -90,7 +94,7 @@ final class Binder {
             })
     }
 
-    private func run() -> BoundProgram {
+    func run() -> BoundProgram {
         declareModule()
         for r in records { resolveRecord(r) }
         resolveModuleVariables()
@@ -263,10 +267,10 @@ final class Binder {
             return ErrorType.instance
         }
         let text = typeName.text
-        if ASCII.equalsIgnoringCase(text, "Character") { return ObjectType.character }
-        if ASCII.equalsIgnoringCase(text, "Resource") { return ObjectType.resource }
+        if ASCII.equalsIgnoringCase(text, "Character") { noteBuiltin(typeName, "Character"); return ObjectType.character }
+        if ASCII.equalsIgnoringCase(text, "Resource") { noteBuiltin(typeName, "Resource"); return ObjectType.resource }
         if let symbol = module[CaseInsensitiveKey(text)] {
-            if let r = symbol as? RecordSymbol { resolveRecord(r.type); return r.type }
+            if let r = symbol as? RecordSymbol { note(typeName, r); resolveRecord(r.type); return r.type }
             report(Codes.unknownType, typeName, "'\(text)' is not a type (CharacterScript.md §6.1).", related: [symbol.span])
             return ErrorType.instance
         }
@@ -401,6 +405,7 @@ final class Binder {
 
     private func fieldElementType(_ record: RecordType, _ f: FieldDeclarator) -> BoundType {
         if let typeName = f.typeName, !typeName.isKeyword, let inner = module[CaseInsensitiveKey(typeName.text)] as? RecordSymbol {
+            note(typeName, inner)
             // §16.3, decision I.3: every field on a cycle (its record type leads back to the field's record) is reported at the field
             var visited = Set<ObjectIdentifier>()
             if reaches(inner.type.declaration, record.declaration, &visited) {
@@ -467,6 +472,7 @@ final class Binder {
             if !names.insert(CaseInsensitiveKey(p.name.text)).inserted { report(Codes.duplicateDeclaration, p.name, "The event already has a parameter '\(p.name.text)'.") }
             if names.count == limits.maxParameters + 1 { report(Codes.limitExceeded, p.name, "At most \(limits.maxParameters) parameters are allowed (CharacterScript.md §17).") }
             let type = resolveType(p.name, p.typeName)
+            e.parameterTypeResolved.append(type is ScalarType)
             if let scalar = type as? ScalarType { e.parameters.append((p.name.text, scalar)) }
             else {
                 if !type.isLenient { report(Codes.typeMismatch, p.typeName ?? p.name, "Event parameters are scalars (CharacterScript.md §5.1, §9.5).") }
